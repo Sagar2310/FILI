@@ -1,0 +1,173 @@
+import type { HouseholdSnapshot } from "@/services/household.service";
+
+/**
+ * Isolated UI-PREVIEW snapshot strictly for unauthenticated preview mode.
+ * Never loaded when Supabase is connected and user is signed in.
+ */
+export function buildPreviewHouseholdSnapshot(): HouseholdSnapshot {
+  const now = new Date().toISOString();
+  const expires = new Date(Date.now() + 10 * 86400000).toISOString();
+
+  return {
+    households: [
+      {
+        id: "preview-hh-1",
+        name: "Mehta Home",
+        description: "Shared weekly dinners and grocery lists. Personal metrics stay private.",
+        owner_id: "preview-user-1",
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    activeHousehold: {
+      id: "preview-hh-1",
+      name: "Mehta Home",
+      description: "Shared weekly dinners and grocery lists. Personal metrics stay private.",
+      owner_id: "preview-user-1",
+      created_at: now,
+      updated_at: now,
+    },
+    pendingInvitations: [
+      {
+        id: "preview-inv-in-1",
+        household_id: "preview-hh-2",
+        household_name: "Weekend Running Group",
+        household_description: "Optional group meal prep ideas for Sunday long runs.",
+        invited_email: "you@example.com",
+        role: "member",
+        relationship_label: "Partner",
+        inviter_name: "Riya",
+        expires_at: expires,
+        created_at: now,
+      },
+    ],
+    members: [
+      {
+        user_id: "preview-user-1",
+        role: "owner",
+        relationship_label: "Household owner",
+        joined_at: now,
+        is_self: true,
+        display_name: "You (Preview)",
+        share_display_name: true,
+        share_fitness_goal: true,
+        share_meal_plan: true,
+        share_workout_summary: false,
+        share_tracking_summary: false,
+        shared_goal_focus: "body-recomposition",
+        shared_experience_level: "intermediate",
+        completed_workouts_7d: 3,
+        active_days_7d: 5,
+      },
+      {
+        user_id: "preview-user-2",
+        role: "member",
+        relationship_label: "Partner",
+        joined_at: now,
+        is_self: false,
+        display_name: "Riya Sharma",
+        share_display_name: true,
+        share_fitness_goal: true,
+        share_meal_plan: true,
+        share_workout_summary: true,
+        share_tracking_summary: false,
+        shared_goal_focus: "endurance",
+        shared_experience_level: "intermediate",
+        completed_workouts_7d: 4,
+        active_days_7d: null,
+      },
+    ],
+    sentInvitations: [
+      {
+        id: "preview-inv-out-1",
+        household_id: "preview-hh-1",
+        invited_email: "family.member@example.com",
+        invited_by: "preview-user-1",
+        role: "member",
+        relationship_label: "Sibling",
+        status: "pending",
+        expires_at: expires,
+        responded_at: null,
+        created_at: now,
+      },
+    ],
+    myPermissions: {
+      household_id: "preview-hh-1",
+      user_id: "preview-user-1",
+      share_display_name: true,
+      share_fitness_goal: true,
+      share_meal_plan: true,
+      share_workout_summary: false,
+      share_tracking_summary: false,
+      updated_at: now,
+    },
+    sharedMealPlans: [
+      {
+        id: "preview-smp-1",
+        household_id: "preview-hh-1",
+        shared_by_user_id: "preview-user-1",
+        source_meal_plan_id: null,
+        title: "Balanced Weeknight Dinners",
+        description: "Shared family dinner ideas designed for easy cooking across two schedules.",
+        servings: 2,
+        meals_json: [
+          { dayLabel: "Mon", mealSlot: "dinner", name: "Grilled Paneer & Dal Tadka with Roti", servingSize: "2 plates" },
+          { dayLabel: "Wed", mealSlot: "dinner", name: "Rajma Chawal with Cucumber Raita", servingSize: "2 bowls" },
+          { dayLabel: "Fri", mealSlot: "dinner", name: "Vegetable Khichdi & Spiced Curd", servingSize: "2 bowls" },
+        ],
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    groceryLists: [
+      {
+        id: "preview-gl-1",
+        household_id: "preview-hh-1",
+        title: "Weekly Home Groceries",
+        notes: "Restock before Monday meal prep",
+        created_by: "preview-user-1",
+        created_at: now,
+        updated_at: now,
+        items: [
+          {
+            id: "preview-gi-1",
+            list_id: "preview-gl-1",
+            household_id: "preview-hh-1",
+            name: "Low-fat paneer",
+            quantity: "400 g",
+            category: "Dairy",
+            checked: false,
+            added_by: "preview-user-1",
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            id: "preview-gi-2",
+            list_id: "preview-gl-1",
+            household_id: "preview-hh-1",
+            name: "Toor dal",
+            quantity: "1 kg",
+            category: "Grains",
+            checked: false,
+            added_by: "preview-user-2",
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            id: "preview-gi-3",
+            list_id: "preview-gl-1",
+            household_id: "preview-hh-1",
+            name: "Spinach & cucumbers",
+            quantity: "2 bunches",
+            category: "Produce",
+            checked: true,
+            added_by: "preview-user-1",
+            created_at: now,
+            updated_at: now,
+          },
+        ],
+      },
+    ],
+    currentUserRole: "owner",
+  };
+}
