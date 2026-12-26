@@ -129,6 +129,7 @@ export const CoachChatRequestSchema = z.object({
   message: z.string().trim().min(1, "Enter a message.").max(1200),
   history: z.array(CoachHistoryTurnSchema).max(12).default([]),
   context: CoachContextSchema.nullable().optional(),
+  stream: z.boolean().optional(),
 });
 
 export type CoachChatRequest = z.infer<typeof CoachChatRequestSchema>;

@@ -13,6 +13,8 @@ export interface ApiResponse {
   statusCode: number;
   setHeader: (name: string, value: string | string[]) => void;
   end: (body?: string) => void;
+  write?: (chunk: string) => unknown;
+  flushHeaders?: () => void;
   status?: (code: number) => ApiResponse;
   json?: (body: unknown) => void;
 }
@@ -37,6 +39,24 @@ export function sendJson(res: ApiResponse, status: number, payload: unknown): vo
   }
   res.statusCode = status;
   res.end(JSON.stringify(payload));
+}
+
+export function writeSseHeaders(res: ApiResponse): void {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
+}
+
+export function sendSseEvent(res: ApiResponse, payload: unknown): void {
+  const line = `data: ${JSON.stringify(payload)}\n\n`;
+  if (typeof res.write === "function") {
+    res.write(line);
+  }
 }
 
 export function requireMethod(

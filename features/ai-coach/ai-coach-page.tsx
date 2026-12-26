@@ -6,6 +6,7 @@ import {
   Circle,
   Loader2,
   MessageSquarePlus,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -102,11 +103,14 @@ export default function AiCoachPage() {
 
   const [prompt, setPrompt] = useState("");
   const [loadingInit, setLoadingInit] = useState(isLive);
+  const [refreshingContext, setRefreshingContext] = useState(false);
   const [loadingThread, setLoadingThread] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [sendPhase, setSendPhase] = useState<"idle" | "checking" | "writing" | "streaming">("idle");
   const [error, setError] = useState<string | null>(null);
   const [historyWarning, setHistoryWarning] = useState<string | null>(null);
 
+  const sending = sendPhase !== "idle";
+  const contextLoadedAtRef = useRef<number>(0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const scrollToBottom = useCallback(() => {
@@ -115,7 +119,7 @@ export default function AiCoachPage() {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, sending, scrollToBottom]);
+  }, [messages, sendPhase, scrollToBottom]);
 
   const loadInitialState = useCallback(async () => {
     if (!isLive) {
@@ -141,6 +145,7 @@ export default function AiCoachPage() {
       if (ctxResult.status === "fulfilled") {
         setContext(ctxResult.value.context);
         setContextSummary(ctxResult.value.summaryItems);
+        contextLoadedAtRef.current = Date.now();
       }
 
       if (convResult.status === "fulfilled") {
@@ -154,6 +159,21 @@ export default function AiCoachPage() {
       setLoadingInit(false);
     }
   }, [isLive]);
+
+  const handleRefreshContext = useCallback(async () => {
+    if (!isLive || refreshingContext) return;
+    setRefreshingContext(true);
+    try {
+      const fresh = await coachService.buildUserContext({ forceRefresh: true });
+      setContext(fresh.context);
+      setContextSummary(fresh.summaryItems);
+      contextLoadedAtRef.current = Date.now();
+    } catch {
+      // Keep previously loaded context if refresh fails
+    } finally {
+      setRefreshingContext(false);
+    }
+  }, [isLive, refreshingContext]);
 
   useEffect(() => {
     void loadInitialState();
@@ -209,10 +229,9 @@ export default function AiCoachPage() {
     }
 
     setError(null);
-    setSending(true);
     setPrompt("");
 
-    const priorHistory = messages.slice(-10).map((m) => ({
+    const priorHistory = messages.slice(-6).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -228,61 +247,114 @@ export default function AiCoachPage() {
       usedContext: [],
       createdAt: new Date().toISOString(),
     };
+    const streamingMsgId = `local-ai-${Date.now()}`;
     setMessages((prev) => [...prev, optimisticUser]);
 
     try {
       let currentConvId = activeConversationId;
       let canPersist = isLive && !historyWarning;
 
-      if (canPersist && !currentConvId) {
-        try {
-          const created = await coachService.createConversation(
-            deriveConversationTitle(cleaned),
-          );
-          currentConvId = created.id;
-          setActiveConversationId(created.id);
-          setConversations((prev) => [created, ...prev]);
-        } catch {
-          canPersist = false;
-          setHistoryWarning(
-            "Conversation history could not be saved. Apply migration 0007_ai_coach.sql to persist chats.",
-          );
-        }
-      }
-
-      if (canPersist && currentConvId) {
-        void coachService
-          .appendMessage({
-            conversation_id: currentConvId,
-            role: "user",
-            content: cleaned,
-          })
-          .catch(() => {
-            // Non-blocking history persistence warning
-          });
-      }
-
-      // Refresh private context right before querying in live mode so latest logs are used
+      // Only fetch records when missing or stale (> 5 min) instead of every message
       let requestContext = context;
-      if (isLive) {
+      const contextIsStale =
+        isLive &&
+        (!requestContext ||
+          Date.now() - contextLoadedAtRef.current > 5 * 60 * 1000);
+
+      if (contextIsStale) {
+        setSendPhase("checking");
         try {
           const fresh = await coachService.buildUserContext();
           requestContext = fresh.context;
           setContext(fresh.context);
           setContextSummary(fresh.summaryItems);
+          contextLoadedAtRef.current = Date.now();
         } catch {
           // Keep previously loaded user context
         }
       }
 
-      const aiResponse = await coachService.sendMessage({
-        message: cleaned,
-        history: priorHistory,
-        context: requestContext,
-      });
+      // Immediately switch to writing phase once the chat call begins
+      setSendPhase("writing");
 
-      const assistantMsg: DisplayMessage = {
-        id: `local-ai-${Date.now()}`,
+      // Create/save user thread in parallel without blocking the AI stream
+      const persistUserPromise = (async () => {
+        if (!canPersist) return null;
+        let convId = currentConvId;
+        if (!convId) {
+          try {
+            const created = await coachService.createConversation(
+              deriveConversationTitle(cleaned),
+            );
+            convId = created.id;
+            currentConvId = created.id;
+            setActiveConversationId(created.id);
+            setConversations((prev) => [created, ...prev]);
+          } catch {
+            canPersist = false;
+            setHistoryWarning(
+              "Conversation history could not be saved. Apply migration 0007_ai_coach.sql to persist chats.",
+            );
+            return null;
+          }
+        }
+        if (convId) {
+          void coachService
+            .appendMessage({
+              conversation_id: convId,
+              role: "user",
+              content: cleaned,
+            })
+            .catch(() => {
+              // Non-blocking history persistence warning
+            });
+        }
+        return convId;
+      })();
+
+      let streamedText = "";
+      let bubbleCreated = false;
+
+      const aiResponse = await coachService.sendMessageStream(
+        {
+          message: cleaned,
+          history: priorHistory,
+          context: requestContext,
+        },
+        {
+          onDelta: (chunk) => {
+            streamedText += chunk;
+            if (!bubbleCreated) {
+              bubbleCreated = true;
+              setSendPhase("streaming");
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: streamingMsgId,
+                  role: "assistant",
+                  content: streamedText,
+                  category: null,
+                  safetyFlag: false,
+                  professionalReferral: null,
+                  actionableTips: [],
+                  usedContext: [],
+                  createdAt: new Date().toISOString(),
+                },
+              ]);
+            } else {
+              const snapshot = streamedText;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === streamingMsgId ? { ...m, content: snapshot } : m,
+                ),
+              );
+            }
+          },
+        },
+      );
+
+      const finalAssistantMsg: DisplayMessage = {
+        id: streamingMsgId,
         role: "assistant",
         content: aiResponse.reply,
         category: aiResponse.category,
@@ -293,12 +365,17 @@ export default function AiCoachPage() {
         createdAt: new Date().toISOString(),
       };
 
-      setMessages((prev) => [...prev, assistantMsg]);
+      setMessages((prev) =>
+        bubbleCreated
+          ? prev.map((m) => (m.id === streamingMsgId ? finalAssistantMsg : m))
+          : [...prev, finalAssistantMsg],
+      );
 
-      if (canPersist && currentConvId) {
-        try {
-          await coachService.appendMessage({
-            conversation_id: currentConvId,
+      const resolvedConvId = await persistUserPromise;
+      if (canPersist && resolvedConvId) {
+        void coachService
+          .appendMessage({
+            conversation_id: resolvedConvId,
             role: "assistant",
             content: aiResponse.reply,
             category: aiResponse.category,
@@ -306,22 +383,25 @@ export default function AiCoachPage() {
             professional_referral: aiResponse.professionalReferral ?? null,
             actionable_tips: aiResponse.actionableTips,
             used_context: aiResponse.usedContext,
+          })
+          .then(() => {
+            setConversations((prev) => {
+              const target = prev.find((c) => c.id === resolvedConvId);
+              if (!target) return prev;
+              return [
+                { ...target, updated_at: new Date().toISOString() },
+                ...prev.filter((c) => c.id !== resolvedConvId),
+              ];
+            });
+          })
+          .catch(() => {
+            // Ignore non-fatal save error since response is already displayed
           });
-          // Move updated conversation to top
-          setConversations((prev) => {
-            const target = prev.find((c) => c.id === currentConvId);
-            if (!target) return prev;
-            return [
-              { ...target, updated_at: new Date().toISOString() },
-              ...prev.filter((c) => c.id !== currentConvId),
-            ];
-          });
-        } catch {
-          // Ignore non-fatal save error since response is already displayed
-        }
       }
     } catch (err) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id));
+      setMessages((prev) =>
+        prev.filter((m) => m.id !== optimisticUser.id && m.id !== streamingMsgId),
+      );
       setPrompt(cleaned);
       setError(
         err instanceof Error
@@ -329,7 +409,7 @@ export default function AiCoachPage() {
           : "Unable to get a response right now. Please try again.",
       );
     } finally {
-      setSending(false);
+      setSendPhase("idle");
     }
   };
 
@@ -455,10 +535,32 @@ export default function AiCoachPage() {
           {isLive && (
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle className="text-base">Permitted context</CardTitle>
-                <CardDescription>
-                  Only your own saved records are shared with the coach.
-                </CardDescription>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-base">Permitted context</CardTitle>
+                    <CardDescription>
+                      Cached locally for fast replies. Only your saved records are shared.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 shrink-0"
+                    onClick={() => void handleRefreshContext()}
+                    disabled={refreshingContext || loadingInit}
+                    title="Refresh saved context"
+                    aria-label="Refresh saved context"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3.5 w-3.5",
+                        refreshingContext && "animate-spin",
+                      )}
+                      strokeWidth={1.75}
+                    />
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="space-y-2.5 text-xs">
                 {contextSummary.map((item) => (
@@ -596,14 +698,16 @@ export default function AiCoachPage() {
                 )
               )}
 
-              {sending && (
+              {(sendPhase === "checking" || sendPhase === "writing") && (
                 <div className="flex items-center gap-3">
                   <span className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/14 text-primary sm:flex">
                     <Bot className="h-4 w-4" strokeWidth={1.75} />
                   </span>
                   <div className="flex items-center gap-2 rounded-2xl rounded-bl-sm border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                    Thinking through your records...
+                    {sendPhase === "checking"
+                      ? "Checking your records..."
+                      : "Writing your reply..."}
                   </div>
                 </div>
               )}

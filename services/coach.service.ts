@@ -8,17 +8,11 @@ import {
   type CoachChatResponse,
   type CoachContext,
 } from "@/lib/coach/schema";
-import { accountService } from "@/services/account.service";
-import { nutritionService } from "@/services/nutrition.service";
 import {
   getLocalIsoDate,
   shiftIsoDate,
-  trackerService,
 } from "@/services/tracker.service";
-import {
-  getTodayDayLabel,
-  workoutService,
-} from "@/services/workout.service";
+import { getTodayDayLabel } from "@/services/workout.service";
 import type { Database } from "@/types/database";
 
 export type CoachConversationRow =
@@ -53,53 +47,249 @@ export interface ContextSummaryItem {
   detail: string;
 }
 
-export const coachService = {
-  async buildUserContext(): Promise<{
-    context: CoachContext;
-    summaryItems: ContextSummaryItem[];
-  }> {
-    const todayIso = getLocalIsoDate();
-    const todayDayLabel = getTodayDayLabel();
+export interface CoachContextBundle {
+  context: CoachContext;
+  summaryItems: ContextSummaryItem[];
+}
 
+const CONTEXT_CACHE_TTL_MS = 2 * 60 * 1000;
+let cachedBundle: {
+  userId: string;
+  todayIso: string;
+  loadedAt: number;
+  bundle: CoachContextBundle;
+} | null = null;
+
+export function invalidateCoachContextCache(): void {
+  cachedBundle = null;
+}
+
+function parseSseBlock(block: string): unknown | null {
+  const lines = block.split("\n");
+  const dataLines: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+  if (dataLines.length === 0) return null;
+  try {
+    return JSON.parse(dataLines.join("\n"));
+  } catch {
+    return null;
+  }
+}
+
+export const coachService = {
+  async buildUserContext(options?: {
+    forceRefresh?: boolean;
+  }): Promise<CoachContextBundle> {
+    const { client, user } = await requireAuth();
+    const todayIso = getLocalIsoDate();
+
+    if (
+      !options?.forceRefresh &&
+      cachedBundle &&
+      cachedBundle.userId === user.id &&
+      cachedBundle.todayIso === todayIso &&
+      Date.now() - cachedBundle.loadedAt < CONTEXT_CACHE_TTL_MS
+    ) {
+      return cachedBundle.bundle;
+    }
+
+    const todayDayLabel = getTodayDayLabel();
+    const weekStartIso = shiftIsoDate(todayIso, -6);
+    const monthStartIso = shiftIsoDate(todayIso, -29);
+
+    // Single parallel batch with explicit minimal columns and zero duplicate table reads
     const [
-      accountRes,
+      profileRes,
+      lifestyleRes,
+      nutritionPrefsRes,
+      safetyRes,
+      targetsRes,
       workoutPlanRes,
       mealPlanRes,
-      trackerRes,
+      todayMealsRes,
+      todayWaterRes,
+      workouts30dRes,
+      sleep7dRes,
+      weightsRes,
     ] = await Promise.allSettled([
-      accountService.getSnapshot(),
-      workoutService.loadActivePlan(),
-      nutritionService.loadActivePlan(),
-      trackerService.loadSnapshot("monthly", todayIso),
+      client
+        .from("profiles")
+        .select(
+          "full_name, age_years, gender, height_cm, weight_kg, target_weight_kg, goal_focus, fitness_goals, experience_level",
+        )
+        .eq("id", user.id)
+        .maybeSingle(),
+      client
+        .from("user_lifestyle")
+        .select(
+          "daily_activity_level, preferred_workout_time, available_workout_duration_min, available_workout_days, workout_environment",
+        )
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      client
+        .from("user_nutrition_preferences")
+        .select(
+          "diet_type, food_allergies, dietary_restrictions, food_preferences",
+        )
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      client
+        .from("user_safety_profiles")
+        .select("injuries, exercise_limitations, health_restrictions")
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      client
+        .from("daily_targets")
+        .select(
+          "calorie_target, protein_target_g, carbs_target_g, fat_target_g, water_target_ml, weekly_workout_target",
+        )
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      client
+        .from("workout_plans")
+        .select("id, name, goal_focus, days_per_week")
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      client
+        .from("meal_plans")
+        .select("id, name, scope, diet_type, calorie_target, protein_target_g")
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      client
+        .from("meal_logs")
+        .select("calories, protein_g")
+        .eq("user_id", user.id)
+        .eq("logged_date", todayIso),
+      client
+        .from("water_logs")
+        .select("amount_ml")
+        .eq("user_id", user.id)
+        .eq("logged_date", todayIso),
+      client
+        .from("workout_sessions")
+        .select("session_date, duration_min, status")
+        .eq("user_id", user.id)
+        .gte("session_date", monthStartIso)
+        .lte("session_date", todayIso),
+      client
+        .from("sleep_logs")
+        .select("duration_hours")
+        .eq("user_id", user.id)
+        .gte("logged_date", weekStartIso)
+        .lte("logged_date", todayIso),
+      client
+        .from("weight_logs")
+        .select("logged_date, weight_kg")
+        .eq("user_id", user.id)
+        .order("logged_date", { ascending: false })
+        .limit(10),
     ]);
 
-    const account = accountRes.status === "fulfilled" ? accountRes.value : null;
+    const profile =
+      profileRes.status === "fulfilled" ? profileRes.value.data : null;
+    const lifestyle =
+      lifestyleRes.status === "fulfilled" ? lifestyleRes.value.data : null;
+    const nutritionPrefs =
+      nutritionPrefsRes.status === "fulfilled"
+        ? nutritionPrefsRes.value.data
+        : null;
+    const safetyProfile =
+      safetyRes.status === "fulfilled" ? safetyRes.value.data : null;
+    const targets =
+      targetsRes.status === "fulfilled" ? targetsRes.value.data : null;
     const workoutPlan =
-      workoutPlanRes.status === "fulfilled" ? workoutPlanRes.value : null;
+      workoutPlanRes.status === "fulfilled" ? workoutPlanRes.value.data : null;
     const mealPlan =
-      mealPlanRes.status === "fulfilled" ? mealPlanRes.value : null;
-    const tracker = trackerRes.status === "fulfilled" ? trackerRes.value : null;
+      mealPlanRes.status === "fulfilled" ? mealPlanRes.value.data : null;
+    const todayMeals =
+      todayMealsRes.status === "fulfilled"
+        ? (todayMealsRes.value.data ?? [])
+        : [];
+    const todayWater =
+      todayWaterRes.status === "fulfilled"
+        ? (todayWaterRes.value.data ?? [])
+        : [];
+    const workouts30d =
+      workouts30dRes.status === "fulfilled"
+        ? (workouts30dRes.value.data ?? [])
+        : [];
+    const sleep7d =
+      sleep7dRes.status === "fulfilled" ? (sleep7dRes.value.data ?? []) : [];
+    const allWeights =
+      weightsRes.status === "fulfilled" ? (weightsRes.value.data ?? []) : [];
 
-    const profile = account?.profile ?? null;
-    const lifestyle = account?.lifestyle ?? null;
-    const nutritionPrefs = account?.nutritionPreferences ?? null;
-    const safetyProfile = account?.safetyProfile ?? null;
-    const targets = tracker?.targets ?? null;
+    // Fetch ONLY today's plan day + compact meal/exercise rows when an active plan exists
+    const [todayWorkoutDayRes, mealPlanDayRes] = await Promise.allSettled([
+      workoutPlan
+        ? client
+            .from("workout_plan_days")
+            .select("id, title, is_recovery_day")
+            .eq("user_id", user.id)
+            .eq("plan_id", workoutPlan.id)
+            .eq("day_label", todayDayLabel)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      mealPlan
+        ? client
+            .from("meal_plan_days")
+            .select("id")
+            .eq("user_id", user.id)
+            .eq("plan_id", mealPlan.id)
+            .order("day_order", { ascending: true })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
 
-    const todayWorkoutDay = workoutPlan?.days.find(
-      (d) => d.day_label === todayDayLabel,
-    );
-    const todayMeals = (tracker?.meals ?? []).filter(
-      (m) => m.logged_date === todayIso,
-    );
-    const todayWater = (tracker?.waterLogs ?? []).filter(
-      (w) => w.logged_date === todayIso,
-    );
+    const todayWorkoutDay =
+      todayWorkoutDayRes.status === "fulfilled"
+        ? todayWorkoutDayRes.value.data
+        : null;
+    const firstMealDay =
+      mealPlanDayRes.status === "fulfilled" ? mealPlanDayRes.value.data : null;
+
+    const [todayExercisesRes, mealItemsRes] = await Promise.allSettled([
+      todayWorkoutDay && !todayWorkoutDay.is_recovery_day
+        ? client
+            .from("workout_plan_exercises")
+            .select("exercise_name, sets, reps, target_muscle")
+            .eq("user_id", user.id)
+            .eq("plan_day_id", todayWorkoutDay.id)
+            .order("exercise_order", { ascending: true })
+            .limit(6)
+        : Promise.resolve({ data: [] }),
+      firstMealDay
+        ? client
+            .from("meal_plan_items")
+            .select("meal_slot, name, calories, protein_g")
+            .eq("user_id", user.id)
+            .eq("plan_day_id", firstMealDay.id)
+            .order("item_order", { ascending: true })
+            .limit(8)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const todayExercises =
+      todayExercisesRes.status === "fulfilled"
+        ? (todayExercisesRes.value.data ?? [])
+        : [];
+    const mealItems =
+      mealItemsRes.status === "fulfilled" ? (mealItemsRes.value.data ?? []) : [];
+
     const todayWorkout =
-      (tracker?.workouts ?? []).find((w) => w.session_date === todayIso) ?? null;
-
+      workouts30d.find((w) => w.session_date === todayIso) ?? null;
     const caloriesConsumedToday = todayMeals.reduce(
-      (sum, m) => sum + m.calories,
+      (sum, m) => sum + Number(m.calories || 0),
       0,
     );
     const proteinConsumedTodayG =
@@ -107,15 +297,14 @@ export const coachService = {
         todayMeals.reduce((sum, m) => sum + Number(m.protein_g || 0), 0) * 10,
       ) / 10;
     const waterConsumedTodayMl = todayWater.reduce(
-      (sum, w) => sum + w.amount_ml,
+      (sum, w) => sum + Number(w.amount_ml || 0),
       0,
     );
 
-    const weekStartIso = shiftIsoDate(todayIso, -6);
-    const weekCompletedWorkouts = (tracker?.workouts ?? []).filter(
+    const weekCompletedWorkouts = workouts30d.filter(
       (w) => w.status === "completed" && w.session_date >= weekStartIso,
     );
-    const monthCompletedWorkouts = (tracker?.workouts ?? []).filter(
+    const monthCompletedWorkouts = workouts30d.filter(
       (w) => w.status === "completed",
     );
     const totalTrainingMinLast7Days = weekCompletedWorkouts.reduce(
@@ -123,26 +312,21 @@ export const coachService = {
       0,
     );
 
-    const recentSleep = (tracker?.sleepLogs ?? []).filter(
-      (row) => row.logged_date >= weekStartIso && row.logged_date <= todayIso,
-    );
     const avgSleepHoursLast7Days =
-      recentSleep.length > 0
+      sleep7d.length > 0
         ? Math.round(
-            (recentSleep.reduce(
+            (sleep7d.reduce(
               (sum, row) => sum + Number(row.duration_hours || 0),
               0,
             ) /
-              recentSleep.length) *
+              sleep7d.length) *
               10,
           ) / 10
         : null;
 
-    const allWeights = tracker?.recentAllWeights ?? [];
-    const latestWeightKg = allWeights[0]?.weight_kg ?? profile?.weight_kg ?? null;
-
-    const firstName =
-      profile?.full_name?.trim().split(/\s+/)[0] || null;
+    const latestWeightKg =
+      allWeights[0]?.weight_kg ?? profile?.weight_kg ?? null;
+    const firstName = profile?.full_name?.trim().split(/\s+/)[0] || null;
 
     const context: CoachContext = {
       todayDate: todayIso,
@@ -200,7 +384,7 @@ export const coachService = {
             daysPerWeek: workoutPlan.days_per_week,
             todayTitle: todayWorkoutDay?.title ?? null,
             todayIsRecovery: todayWorkoutDay?.is_recovery_day ?? false,
-            todayExercises: (todayWorkoutDay?.exercises ?? []).slice(0, 8).map((ex) => ({
+            todayExercises: todayExercises.map((ex) => ({
               name: ex.exercise_name,
               sets: ex.sets,
               reps: ex.reps,
@@ -215,9 +399,10 @@ export const coachService = {
             dietType: mealPlan.diet_type,
             calorieTarget: mealPlan.calorie_target,
             proteinTargetG: mealPlan.protein_target_g,
-            todayMealsSummary: (mealPlan.days[0]?.items ?? [])
-              .slice(0, 10)
-              .map((item) => `${item.meal_slot}: ${item.name} (${item.calories} kcal, ${item.protein_g}g P)`),
+            todayMealsSummary: mealItems.map(
+              (item) =>
+                `${item.meal_slot}: ${item.name} (${item.calories} kcal, ${item.protein_g}g P)`,
+            ),
           }
         : null,
       dailyTracking: {
@@ -285,7 +470,130 @@ export const coachService = {
       },
     ];
 
-    return { context, summaryItems };
+    const bundle: CoachContextBundle = { context, summaryItems };
+    cachedBundle = {
+      userId: user.id,
+      todayIso,
+      loadedAt: Date.now(),
+      bundle,
+    };
+
+    return bundle;
+  },
+
+  async sendMessageStream(
+    request: CoachChatRequest,
+    handlers: {
+      onDelta: (chunk: string) => void;
+    },
+  ): Promise<CoachChatResponse> {
+    const client = getSupabaseClient();
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream, application/json",
+    };
+
+    if (client) {
+      const {
+        data: { session },
+      } = await client.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+
+    const res = await fetch("/api/coach/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...request, stream: true }),
+    });
+
+    const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+
+    if (!res.ok) {
+      const payload = (await res.json().catch(() => null)) as
+        | { error?: string }
+        | null;
+      throw new Error(
+        payload?.error ||
+          "Unable to get a response from AI Fitness Coach right now.",
+      );
+    }
+
+    // Fallback when server responds with regular JSON instead of SSE
+    if (!contentType.includes("text/event-stream") || !res.body) {
+      const payload = (await res.json().catch(() => null)) as
+        | { response?: unknown; error?: string }
+        | null;
+      const parsed = CoachChatResponseSchema.safeParse(payload?.response);
+      if (!parsed.success) {
+        throw new Error(
+          "The coach returned an unexpected response format. Please try again.",
+        );
+      }
+      handlers.onDelta(parsed.data.reply);
+      return parsed.data;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResponse: CoachChatResponse | null = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+
+      let sepIndex = buffer.indexOf("\n\n");
+      while (sepIndex !== -1) {
+        const block = buffer.slice(0, sepIndex).trim();
+        buffer = buffer.slice(sepIndex + 2);
+        sepIndex = buffer.indexOf("\n\n");
+
+        if (!block) continue;
+        const event = parseSseBlock(block) as
+          | { type?: string; text?: string; response?: unknown; error?: string }
+          | null;
+        if (!event) continue;
+
+        if (event.type === "delta" && typeof event.text === "string" && event.text) {
+          handlers.onDelta(event.text);
+        } else if (event.type === "error") {
+          throw new Error(
+            event.error || "Unable to finish the reply right now. Please try again.",
+          );
+        } else if (event.type === "done") {
+          const parsed = CoachChatResponseSchema.safeParse(event.response);
+          if (parsed.success) {
+            finalResponse = parsed.data;
+          }
+        }
+      }
+    }
+
+    if (buffer.trim()) {
+      const event = parseSseBlock(buffer.trim()) as
+        | { type?: string; text?: string; response?: unknown; error?: string }
+        | null;
+      if (event?.type === "error") {
+        throw new Error(
+          event.error || "Unable to finish the reply right now. Please try again.",
+        );
+      }
+      if (event?.type === "done") {
+        const parsed = CoachChatResponseSchema.safeParse(event.response);
+        if (parsed.success) {
+          finalResponse = parsed.data;
+        }
+      }
+    }
+
+    if (!finalResponse) {
+      throw new Error("The coach stream ended unexpectedly. Please try again.");
+    }
+
+    return finalResponse;
   },
 
   async sendMessage(request: CoachChatRequest): Promise<CoachChatResponse> {
@@ -306,7 +614,7 @@ export const coachService = {
     const res = await fetch("/api/coach/chat", {
       method: "POST",
       headers,
-      body: JSON.stringify(request),
+      body: JSON.stringify({ ...request, stream: false }),
     });
 
     const payload = (await res.json().catch(() => null)) as
@@ -334,7 +642,7 @@ export const coachService = {
     const { client, user } = await requireAuth();
     const { data, error } = await client
       .from("coach_conversations")
-      .select("*")
+      .select("id, user_id, title, created_at, updated_at")
       .eq("user_id", user.id)
       .order("updated_at", { ascending: false })
       .limit(30);
@@ -351,7 +659,9 @@ export const coachService = {
     const { client, user } = await requireAuth();
     const { data, error } = await client
       .from("coach_messages")
-      .select("*")
+      .select(
+        "id, conversation_id, user_id, role, content, category, safety_flag, professional_referral, actionable_tips, used_context, created_at",
+      )
       .eq("user_id", user.id)
       .eq("conversation_id", conversationId)
       .order("created_at", { ascending: true });
@@ -370,7 +680,7 @@ export const coachService = {
         user_id: user.id,
         title: title.trim().slice(0, 120) || "New coaching chat",
       })
-      .select("*")
+      .select("id, user_id, title, created_at, updated_at")
       .single();
 
     if (error || !data) {
@@ -403,7 +713,9 @@ export const coachService = {
         actionable_tips: input.actionable_tips ?? [],
         used_context: input.used_context ?? [],
       })
-      .select("*")
+      .select(
+        "id, conversation_id, user_id, role, content, category, safety_flag, professional_referral, actionable_tips, used_context, created_at",
+      )
       .single();
 
     if (error || !data) {
