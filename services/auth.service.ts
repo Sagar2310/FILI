@@ -8,12 +8,15 @@ export interface AuthActionResult<T = void> {
   needsEmailVerification?: boolean;
 }
 
-function getSafeRedirectUrl(hashPath: string): string {
+function getSafeRedirectUrl(path = ""): string {
   if (typeof window === "undefined") {
     return "";
   }
-  const normalized = hashPath.startsWith("/") ? hashPath : `/${hashPath}`;
-  return `${window.location.origin}/#${normalized}`;
+  if (!path) {
+    return window.location.origin;
+  }
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `${window.location.origin}${normalized}`;
 }
 
 export function mapAuthError(error: AuthError | Error | unknown): string {
@@ -124,7 +127,7 @@ export const authService = {
       const { error } = await client.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: getSafeRedirectUrl("/dashboard"),
+          redirectTo: getSafeRedirectUrl(),
         },
       });
       if (error) {

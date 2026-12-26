@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -24,14 +25,60 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function normalizeLegacyOAuthDoubleHash(): {
+  hasAuthCallback: boolean;
+  isRecoveryCallback: boolean;
+} {
+  if (typeof window === "undefined") {
+    return { hasAuthCallback: false, isRecoveryCallback: false };
+  }
+
+  let hash = window.location.hash;
+  // Handle any cached redirect URLs that produce /#/dashboard#access_token=...
+  const secondHashIndex = hash.indexOf("#", 1);
+  if (secondHashIndex !== -1 && hash.startsWith("#/")) {
+    const legacyRoutePart = hash.slice(1, secondHashIndex).split("?")[0];
+    const tokenFragment = hash.slice(secondHashIndex);
+    const nextPath = legacyRoutePart.startsWith("/") ? legacyRoutePart : "/";
+    window.history.replaceState(null, "", `${nextPath}${tokenFragment}`);
+    hash = tokenFragment;
+  }
+
+  const search = window.location.search;
+  const isRecoveryCallback = /(?:^|[#&?])type=recovery(?:&|$)/i.test(hash) ||
+    /(?:^|[?&])type=recovery(?:&|$)/i.test(search);
+  const hasTokenInHash =
+    /(?:^|[#&])(access_token|refresh_token|id_token|provider_token)=/i.test(hash);
+  const hasPkceCode = /(?:^|[?&])code=/.test(search);
+
+  return {
+    hasAuthCallback: hasTokenInHash || hasPkceCode,
+    isRecoveryCallback,
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { navigate } = useAppRoute();
   const isConfigured = isSupabaseConfigured();
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState<boolean>(isConfigured);
   const [isRecoveryMode, setIsRecoveryMode] = useState(false);
+  const authCallbackRef = useRef<{
+    pending: boolean;
+    isRecovery: boolean;
+  } | null>(null);
 
   useEffect(() => {
+    // Normalize any double-hash OAuth callback before creating the Supabase client
+    // so detectSessionInUrl parses #access_token=... reliably.
+    if (authCallbackRef.current === null) {
+      const detected = normalizeLegacyOAuthDoubleHash();
+      authCallbackRef.current = {
+        pending: detected.hasAuthCallback,
+        isRecovery: detected.isRecoveryCallback,
+      };
+    }
+
     const client = getSupabaseClient();
     if (!client) {
       setLoading(false);
@@ -39,6 +86,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let mounted = true;
+
+    const completeAuthRedirect = (isRecovery: boolean) => {
+      if (authCallbackRef.current) {
+        authCallbackRef.current.pending = false;
+      }
+      if (isRecovery) {
+        setIsRecoveryMode(true);
+        navigate("/reset-password", undefined, { replace: true });
+      } else {
+        navigate("/dashboard", undefined, { replace: true });
+      }
+    };
 
     client.auth
       .getSession()
@@ -48,6 +107,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setSession(data.session);
         setLoading(false);
+
+        if (data.session && authCallbackRef.current?.pending) {
+          completeAuthRedirect(authCallbackRef.current.isRecovery);
+        }
       })
       .catch(() => {
         if (mounted) {
@@ -66,8 +129,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
 
       if (event === "PASSWORD_RECOVERY") {
-        setIsRecoveryMode(true);
-        navigate("/reset-password");
+        completeAuthRedirect(true);
+        return;
+      }
+
+      if (
+        nextSession &&
+        authCallbackRef.current?.pending &&
+        (event === "SIGNED_IN" || event === "INITIAL_SESSION")
+      ) {
+        completeAuthRedirect(authCallbackRef.current.isRecovery);
       }
     });
 

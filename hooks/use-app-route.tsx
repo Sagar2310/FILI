@@ -42,54 +42,95 @@ const VALID_ROUTES: readonly AppRoute[] = [
   "/dashboard/settings",
 ];
 
-function parseHashRoute(): AppRoute {
+const AUTH_CALLBACK_HASH_PATTERN =
+  /(?:^|[#&?])(access_token|refresh_token|id_token|provider_token|error_description|error_code|type=(?:recovery|signup|invite|magiclink))=/i;
+
+function normalizePathname(raw: string): string {
+  const withoutQuery = raw.split("?")[0].split("#")[0].trim();
+  const withLeadingSlash = withoutQuery.startsWith("/")
+    ? withoutQuery
+    : `/${withoutQuery}`;
+  if (withLeadingSlash.length > 1 && withLeadingSlash.endsWith("/")) {
+    return withLeadingSlash.slice(0, -1);
+  }
+  return withLeadingSlash || "/";
+}
+
+function parseBrowserRoute(): AppRoute {
   if (typeof window === "undefined") {
     return "/";
   }
-  const raw = window.location.hash.replace(/^#/, "").trim();
-  const normalized = (raw.startsWith("/") ? raw : `/${raw}`).split("?")[0];
-  if (VALID_ROUTES.includes(normalized as AppRoute)) {
-    return normalized as AppRoute;
+
+  const pathname = normalizePathname(window.location.pathname);
+  if (pathname !== "/" && VALID_ROUTES.includes(pathname as AppRoute)) {
+    return pathname as AppRoute;
+  }
+
+  // Support legacy bookmarked hash routes (e.g. /#/dashboard) when not an auth token fragment
+  const hash = window.location.hash;
+  if (hash.startsWith("#/") && !AUTH_CALLBACK_HASH_PATTERN.test(hash)) {
+    const legacyPath = normalizePathname(hash.slice(1));
+    if (VALID_ROUTES.includes(legacyPath as AppRoute)) {
+      return legacyPath as AppRoute;
+    }
+  }
+
+  if (VALID_ROUTES.includes(pathname as AppRoute)) {
+    return pathname as AppRoute;
   }
   return "/";
 }
 
+export interface NavigateOptions {
+  replace?: boolean;
+}
+
 interface AppRouteContextValue {
   route: AppRoute;
-  navigate: (nextRoute: AppRoute, sectionId?: string) => void;
+  navigate: (nextRoute: AppRoute, sectionId?: string, options?: NavigateOptions) => void;
 }
 
 const AppRouteContext = createContext<AppRouteContextValue | null>(null);
 
 export function AppRouteProvider({ children }: { children: ReactNode }) {
-  const [route, setRoute] = useState<AppRoute>(parseHashRoute);
+  const [route, setRoute] = useState<AppRoute>(parseBrowserRoute);
 
   useEffect(() => {
-    const handleHashChange = () => {
-      setRoute(parseHashRoute());
+    const handlePopState = () => {
+      setRoute(parseBrowserRoute());
     };
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  const navigate = useCallback((nextRoute: AppRoute, sectionId?: string) => {
-    const nextHash = nextRoute === "/" ? "" : `#${nextRoute}`;
-    if (window.location.hash !== nextHash) {
-      window.history.pushState(null, "", nextHash || "#/");
-    }
-    setRoute(nextRoute);
+  const navigate = useCallback(
+    (nextRoute: AppRoute, sectionId?: string, options?: NavigateOptions) => {
+      const currentPath = normalizePathname(window.location.pathname);
+      const hasFragmentOrQuery = Boolean(window.location.hash || window.location.search);
 
-    if (sectionId) {
-      window.setTimeout(() => {
-        const el = document.getElementById(sectionId);
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth" });
+      if (options?.replace) {
+        if (currentPath !== nextRoute || hasFragmentOrQuery) {
+          window.history.replaceState(null, "", nextRoute);
         }
-      }, 60);
-    } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
-  }, []);
+      } else if (currentPath !== nextRoute || hasFragmentOrQuery) {
+        window.history.pushState(null, "", nextRoute);
+      }
+
+      setRoute(nextRoute);
+
+      if (sectionId) {
+        window.setTimeout(() => {
+          const el = document.getElementById(sectionId);
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth" });
+          }
+        }, 60);
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    },
+    [],
+  );
 
   return (
     <AppRouteContext.Provider value={{ route, navigate }}>
