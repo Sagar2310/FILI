@@ -3,6 +3,7 @@ import { MarketingHeader } from "@/components/layout/marketing-header";
 import { MarketingFooter } from "@/components/layout/marketing-footer";
 import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { useAppRoute } from "@/hooks/use-app-route";
+import { useAuth } from "@/hooks/use-auth";
 import type { Theme } from "@/hooks/use-theme";
 
 interface RootLayoutProps {
@@ -17,9 +18,11 @@ export function RootLayout({
   onToggleTheme,
 }: RootLayoutProps) {
   const { route } = useAppRoute();
+  const { user, isConfigured, loading } = useAuth();
   const isDashboard = route.startsWith("/dashboard");
+  const canShowDashboardChrome = isDashboard && !loading && (Boolean(user) || !isConfigured);
 
-  if (isDashboard) {
+  if (canShowDashboardChrome) {
     return (
       <DashboardShell theme={theme} onToggleTheme={onToggleTheme}>
         {children}

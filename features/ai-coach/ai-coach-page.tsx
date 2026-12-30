@@ -118,6 +118,7 @@ export default function AiCoachPage() {
   }, []);
 
   useEffect(() => {
+    if (messages.length === 0) return;
     scrollToBottom();
   }, [messages, sendPhase, scrollToBottom]);
 

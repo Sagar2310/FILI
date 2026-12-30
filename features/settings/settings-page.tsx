@@ -99,7 +99,7 @@ export default function SettingsPage({
           privacy_level: privacyLevel,
         }),
       ]);
-      setSavedNotice("Preferences and account settings saved to Supabase.");
+      setSavedNotice("Saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings.");
     } finally {

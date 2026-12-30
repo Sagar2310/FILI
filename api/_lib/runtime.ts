@@ -215,37 +215,74 @@ export async function resolveAuthenticatedUserId(req: ApiRequest): Promise<strin
   }
 }
 
-export function checkCoachRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+const rateLimitBuckets = new Map<string, Map<string, number[]>>();
+
+export function checkRateLimit(
+  bucketName: string,
+  key: string,
+  maxRequests = COACH_RATE_LIMIT_MAX,
+  windowMs = COACH_RATE_LIMIT_WINDOW_MS,
+): { allowed: boolean; retryAfterSec: number } {
+  let bucket = rateLimitBuckets.get(bucketName);
+  if (!bucket) {
+    bucket = new Map<string, number[]>();
+    rateLimitBuckets.set(bucketName, bucket);
+  }
+
   const now = Date.now();
-  const windowStart = now - COACH_RATE_LIMIT_WINDOW_MS;
+  const windowStart = now - windowMs;
 
   // Opportunistic cleanup to keep warm serverless memory bounded
-  if (coachRequestTimestamps.size > 500) {
-    for (const [entryKey, timestamps] of coachRequestTimestamps.entries()) {
+  if (bucket.size > 500) {
+    for (const [entryKey, timestamps] of bucket.entries()) {
       const recent = timestamps.filter((ts) => ts > windowStart);
       if (recent.length === 0) {
-        coachRequestTimestamps.delete(entryKey);
+        bucket.delete(entryKey);
       } else {
-        coachRequestTimestamps.set(entryKey, recent);
+        bucket.set(entryKey, recent);
       }
     }
   }
 
-  const existing = (coachRequestTimestamps.get(key) ?? []).filter(
-    (ts) => ts > windowStart,
-  );
-  if (existing.length >= COACH_RATE_LIMIT_MAX) {
+  const existing = (bucket.get(key) ?? []).filter((ts) => ts > windowStart);
+  if (existing.length >= maxRequests) {
     const oldestInWindow = existing[0];
     const retryAfterSec = Math.max(
       1,
-      Math.ceil((oldestInWindow + COACH_RATE_LIMIT_WINDOW_MS - now) / 1000),
+      Math.ceil((oldestInWindow + windowMs - now) / 1000),
     );
-    coachRequestTimestamps.set(key, existing);
+    bucket.set(key, existing);
     return { allowed: false, retryAfterSec };
   }
   existing.push(now);
-  coachRequestTimestamps.set(key, existing);
+  bucket.set(key, existing);
   return { allowed: true, retryAfterSec: 0 };
+}
+
+export function checkCoachRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+  return checkRateLimit("coach", key, COACH_RATE_LIMIT_MAX, COACH_RATE_LIMIT_WINDOW_MS);
+}
+
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage = "Request timed out while generating. Please try again.",
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(timeoutMessage);
+          err.name = "TimeoutError";
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function handleGeminiError(

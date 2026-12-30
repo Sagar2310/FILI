@@ -467,11 +467,32 @@ export default function HealthTrackingPage() {
     setSaving(true);
     try {
       if (payload.id) {
-        await trackerService.updateWater(payload.id, payload.logged_date, payload.amount_ml);
+        const updated = await trackerService.updateWater(
+          payload.id,
+          payload.logged_date,
+          payload.amount_ml,
+        );
+        setSnapshot((prev) => ({
+          ...prev,
+          waterLogs: prev.waterLogs.map((w) =>
+            w.id === updated.id ? updated : w,
+          ),
+        }));
       } else {
-        await trackerService.addWater(payload.logged_date, payload.amount_ml);
+        const created = await trackerService.addWater(
+          payload.logged_date,
+          payload.amount_ml,
+        );
+        const withinRange =
+          created.logged_date >= snapshot.startDate &&
+          created.logged_date <= snapshot.endDate;
+        if (withinRange) {
+          setSnapshot((prev) => ({
+            ...prev,
+            waterLogs: [created, ...prev.waterLogs],
+          }));
+        }
       }
-      await loadData();
       notifySuccess(payload.id ? "Water entry updated." : "Water intake recorded.");
     } finally {
       setSaving(false);
@@ -497,7 +518,10 @@ export default function HealthTrackingPage() {
     }
     try {
       await trackerService.deleteWater(id);
-      await loadData();
+      setSnapshot((prev) => ({
+        ...prev,
+        waterLogs: prev.waterLogs.filter((w) => w.id !== id),
+      }));
       notifySuccess("Water entry deleted.");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not delete water.");
@@ -505,19 +529,34 @@ export default function HealthTrackingPage() {
   };
 
   const handleSaveWaterTarget = async () => {
-    const ml = Math.max(500, Math.min(10000, Number(waterTargetInput) || 2500));
+    setActionError(null);
+    const raw = waterTargetInput.trim();
+    const ml = Number(raw);
+    if (!raw || !Number.isFinite(ml) || ml < 500 || ml > 10000) {
+      setActionError(
+        "Enter a daily hydration target between 500 ml and 10,000 ml.",
+      );
+      return;
+    }
+    const rounded = Math.round(ml);
     if (!isLive) {
       setSnapshot((prev) => ({
         ...prev,
-        targets: prev.targets ? { ...prev.targets, water_target_ml: ml } : null,
+        targets: prev.targets ? { ...prev.targets, water_target_ml: rounded } : null,
       }));
       notifySuccess("Hydration target updated in preview mode.");
       return;
     }
     setSaving(true);
     try {
-      await trackerService.updateWaterTarget(ml);
-      await loadData();
+      await trackerService.updateWaterTarget(rounded);
+      setSnapshot((prev) => ({
+        ...prev,
+        targets: prev.targets
+          ? { ...prev.targets, water_target_ml: rounded }
+          : prev.targets,
+      }));
+      setWaterTargetInput(String(rounded));
       notifySuccess("Daily hydration target saved.");
     } catch (err) {
       setActionError(
@@ -873,7 +912,7 @@ export default function HealthTrackingPage() {
               <CardContent className="p-4 pt-0 text-[11px] text-muted-foreground">
                 {periodWaterTarget
                   ? `${Math.min(100, Math.round((totalWaterMl / periodWaterTarget) * 100))}% of target`
-                  : `${snapshot.waterLogs.length} entries`}
+                  : `${snapshot.waterLogs.length} ${snapshot.waterLogs.length === 1 ? "entry" : "entries"}`}
               </CardContent>
             </Card>
             <Card>
@@ -1512,7 +1551,7 @@ export default function HealthTrackingPage() {
                     <CardDescription>
                       {rangeLabel} ·{" "}
                       {avgSleepHours != null
-                        ? `Average ${avgSleepHours} hrs/night across ${snapshot.sleepLogs.length} entries`
+                        ? `Average ${avgSleepHours} hrs/night across ${snapshot.sleepLogs.length} ${snapshot.sleepLogs.length === 1 ? "entry" : "entries"}`
                         : "Manual sleep check-ins to support recovery consistency"}
                     </CardDescription>
                   </div>

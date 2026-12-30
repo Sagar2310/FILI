@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -99,6 +99,7 @@ export function GeneratePlanDialog({
   const [customNotes, setCustomNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -171,24 +172,51 @@ export function GeneratePlanDialog({
       return;
     }
 
+    const controller = new AbortController();
+    abortRef.current = controller;
     setSubmitting(true);
     try {
-      const plan = await workoutService.generatePlan(parsedRequest.data);
+      const plan = await workoutService.generatePlan(parsedRequest.data, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       onOpenChange(false);
       onPlanGenerated(plan, parsedRequest.data);
     } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : "Unable to generate workout plan right now.",
       );
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setSubmitting(false);
     }
   };
 
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setSubmitting(false);
+    onOpenChange(false);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          handleCancel();
+        } else {
+          onOpenChange(true);
+        }
+      }}
+    >
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
@@ -417,8 +445,7 @@ export function GeneratePlanDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={submitting}
-              onClick={() => onOpenChange(false)}
+              onClick={handleCancel}
             >
               Cancel
             </Button>

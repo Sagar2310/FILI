@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle2, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -17,12 +17,20 @@ import { authService } from "@/services/auth.service";
 
 export default function ResetPasswordPage() {
   const { navigate } = useAppRoute();
-  const { isConfigured, user, clearRecoveryMode } = useAuth();
+  const { isConfigured, user, loading, isRecoveryMode, clearRecoveryMode } = useAuth();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [updated, setUpdated] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const hasRecoveryError =
+    typeof window !== "undefined" &&
+    /(?:^|[#&?])(error=|error_code=otp_expired|error_description=)/i.test(
+      `${window.location.hash}${window.location.search}`,
+    );
+  const linkInvalid =
+    isConfigured && !loading && !updated && (hasRecoveryError || (!user && !isRecoveryMode));
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -38,7 +46,7 @@ export default function ResetPasswordPage() {
     }
     if (!isConfigured || !user) {
       setError(
-        "Open the password recovery link sent to your email before setting a new password.",
+        "Link invalid or expired. Request a new password reset email to continue.",
       );
       return;
     }
@@ -61,16 +69,56 @@ export default function ResetPasswordPage() {
       <div className="w-full max-w-md animate-fade-up">
         <Card>
           <CardHeader>
-            <CardTitle className="text-2xl">Choose a new password</CardTitle>
+            <CardTitle className="text-2xl">
+              {linkInvalid ? "Link invalid or expired" : "Choose a new password"}
+            </CardTitle>
             <CardDescription>
-              Use at least 8 characters to secure your FILI account.
+              {linkInvalid
+                ? "This password reset link is missing, invalid, or has already expired."
+                : "Use at least 8 characters to secure your FILI account."}
             </CardDescription>
           </CardHeader>
 
           <CardContent className="space-y-5">
             {!isConfigured && <SupabaseSetupNotice />}
 
-            {updated ? (
+            {loading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Verifying reset link…</span>
+              </div>
+            ) : linkInvalid ? (
+              <div className="space-y-4 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+                  <div>
+                    <p className="font-medium text-foreground">
+                      Link invalid or expired
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Request a fresh password reset email and open the latest link
+                      sent to your inbox.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    className="flex-1"
+                    onClick={() => navigate("/forgot-password")}
+                  >
+                    Request a new link
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => navigate("/login")}
+                  >
+                    Back to login
+                  </Button>
+                </div>
+              </div>
+            ) : updated ? (
               <div className="space-y-4 rounded-lg border border-border bg-accent/50 p-4 text-sm">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-primary" />

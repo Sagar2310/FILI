@@ -21,6 +21,7 @@ export default function LoginPage() {
   const { isConfigured, user } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [showResend, setShowResend] = useState(false);
@@ -29,12 +30,13 @@ export default function LoginPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setEmailError(null);
     setError(null);
     setInfoMessage(null);
     setShowResend(false);
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError("Enter a valid email address.");
+      setEmailError("Enter a valid email address.");
       return;
     }
     if (password.length < 6) {
@@ -137,9 +139,18 @@ export default function LoginPage() {
                   type="email"
                   autoComplete="email"
                   placeholder="you@example.com"
+                  aria-invalid={Boolean(emailError)}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (emailError) setEmailError(null);
+                  }}
                 />
+                {emailError && (
+                  <p className="text-xs font-medium text-destructive" role="alert">
+                    {emailError}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-2">

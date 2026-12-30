@@ -22,7 +22,8 @@ export type AppRoute =
   | "/dashboard/coach"
   | "/dashboard/progress"
   | "/dashboard/household"
-  | "/dashboard/settings";
+  | "/dashboard/settings"
+  | "/404";
 
 const VALID_ROUTES: readonly AppRoute[] = [
   "/",
@@ -41,6 +42,25 @@ const VALID_ROUTES: readonly AppRoute[] = [
   "/dashboard/household",
   "/dashboard/settings",
 ];
+
+const ROUTE_TITLES: Record<AppRoute, string> = {
+  "/": "FILI — Fitness, Nutrition & Lifestyle",
+  "/login": "Log in — FILI",
+  "/register": "Create account — FILI",
+  "/forgot-password": "Forgot password — FILI",
+  "/reset-password": "Reset password — FILI",
+  "/onboarding": "Onboarding — FILI",
+  "/dashboard": "Overview — FILI",
+  "/dashboard/profile": "My Profile — FILI",
+  "/dashboard/workouts": "Workout Planner — FILI",
+  "/dashboard/nutrition": "Diet Planner — FILI",
+  "/dashboard/tracker": "Daily Tracker — FILI",
+  "/dashboard/coach": "AI Fitness Coach — FILI",
+  "/dashboard/progress": "Progress Analytics — FILI",
+  "/dashboard/household": "Household — FILI",
+  "/dashboard/settings": "Settings — FILI",
+  "/404": "Page not found — FILI",
+};
 
 const AUTH_CALLBACK_HASH_PATTERN =
   /(?:^|[#&?])(access_token|refresh_token|id_token|provider_token|error_description|error_code|type=(?:recovery|signup|invite|magiclink))=/i;
@@ -73,12 +93,13 @@ function parseBrowserRoute(): AppRoute {
     if (VALID_ROUTES.includes(legacyPath as AppRoute)) {
       return legacyPath as AppRoute;
     }
+    return "/404";
   }
 
-  if (VALID_ROUTES.includes(pathname as AppRoute)) {
-    return pathname as AppRoute;
+  if (pathname === "/") {
+    return "/";
   }
-  return "/";
+  return "/404";
 }
 
 export interface NavigateOptions {
@@ -94,6 +115,10 @@ const AppRouteContext = createContext<AppRouteContextValue | null>(null);
 
 export function AppRouteProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<AppRoute>(parseBrowserRoute);
+
+  useEffect(() => {
+    document.title = ROUTE_TITLES[route] ?? "FILI";
+  }, [route]);
 
   useEffect(() => {
     const handlePopState = () => {

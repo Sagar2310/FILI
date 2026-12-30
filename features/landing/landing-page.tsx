@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { ImageWithFallback } from "@/components/ui/image-with-fallback";
 import { Separator } from "@/components/ui/separator";
 import { useAppRoute } from "@/hooks/use-app-route";
+import { useAuth } from "@/hooks/use-auth";
 import { FILI_MEDIA } from "@/lib/sample-data/preview-data";
 
 const HOW_IT_WORKS_STEPS = [
@@ -28,7 +29,7 @@ const HOW_IT_WORKS_STEPS = [
     step: "04",
     title: "Adapt with AI guidance",
     detail:
-      "When connected in a future module, the AI coach will recommend practical plan tweaks from your recorded logs.",
+      "Ask the AI coach for practical plan tweaks grounded in your recorded workouts, meals, and recovery logs.",
   },
 ];
 
@@ -57,6 +58,8 @@ const BENEFITS = [
 
 export default function LandingPage() {
   const { navigate } = useAppRoute();
+  const { user, isConfigured } = useAuth();
+  const isSignedIn = Boolean(user && isConfigured);
 
   return (
     <div className="bg-background text-foreground">
@@ -76,17 +79,26 @@ export default function LandingPage() {
               interface.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Button size="lg" onClick={() => navigate("/dashboard")}>
-                Explore workspace
-                <ArrowRight />
-              </Button>
-              <Button
-                variant="outline"
-                size="lg"
-                onClick={() => navigate("/login")}
-              >
-                Log in
-              </Button>
+              {isSignedIn ? (
+                <Button size="lg" onClick={() => navigate("/dashboard")}>
+                  Open dashboard
+                  <ArrowRight />
+                </Button>
+              ) : (
+                <>
+                  <Button size="lg" onClick={() => navigate("/register")}>
+                    Get started
+                    <ArrowRight />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    onClick={() => navigate("/login")}
+                  >
+                    Log in
+                  </Button>
+                </>
+              )}
             </div>
             <p className="mt-8 text-xs text-muted-foreground">
               Workout Planner <span aria-hidden="true">·</span> Diet Planner{" "}
@@ -183,10 +195,10 @@ export default function LandingPage() {
               </div>
               <button
                 type="button"
-                onClick={() => navigate("/dashboard/workouts")}
+                onClick={() => navigate(isSignedIn ? "/dashboard/workouts" : "/login")}
                 className="mt-5 inline-flex w-fit items-center gap-1.5 text-sm font-medium text-primary transition-colors hover:underline cursor-pointer"
               >
-                Preview workout planner
+                {isSignedIn ? "Open workout planner" : "Sign in to plan workouts"}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -213,10 +225,10 @@ export default function LandingPage() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => navigate("/dashboard/nutrition")}
+                  onClick={() => navigate(isSignedIn ? "/dashboard/nutrition" : "/login")}
                   className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline cursor-pointer"
                 >
-                  Preview diet planner
+                  {isSignedIn ? "Open diet planner" : "Sign in to plan meals"}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -241,10 +253,10 @@ export default function LandingPage() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => navigate("/dashboard/tracker")}
+                  onClick={() => navigate(isSignedIn ? "/dashboard/tracker" : "/login")}
                   className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline cursor-pointer"
                 >
-                  Preview daily tracker
+                  {isSignedIn ? "Open daily tracker" : "Sign in to track daily habits"}
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -334,25 +346,21 @@ export default function LandingPage() {
               Adaptive recommendations grounded in your actual logs.
             </h2>
             <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted-foreground md:text-base">
-              The FILI AI Coach workspace is designed to adjust weekly volume,
-              swap exercises around fatigue, and suggest macro-aligned meals
-              once connected to server-side Gemini endpoints.
-            </p>
-            <p className="mt-3 text-xs text-muted-foreground">
-              Note: Live AI responses are not connected yet in Module 2. The
-              preview page demonstrates the planned conversation workflow.
+              The FILI AI Coach helps you adjust weekly volume, swap exercises
+              around fatigue, and suggest macro-aligned meals grounded in your
+              saved logs and goals.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <Button onClick={() => navigate("/dashboard/coach")}>
-                Preview AI coach
+              <Button onClick={() => navigate(isSignedIn ? "/dashboard/coach" : "/login")}>
+                {isSignedIn ? "Open AI coach" : "Sign in for AI coach"}
                 <ArrowRight />
               </Button>
               <Button
                 variant="outline"
-                onClick={() => navigate("/dashboard/progress")}
+                onClick={() => navigate(isSignedIn ? "/dashboard/progress" : "/register")}
               >
-                View analytics layout
+                {isSignedIn ? "View progress analytics" : "Create free account"}
               </Button>
             </div>
           </div>
@@ -365,25 +373,29 @@ export default function LandingPage() {
       <section className="mx-auto max-w-6xl px-6 py-20 md:py-28">
         <div className="rounded-2xl border border-border bg-card px-8 py-14 text-center md:px-14">
           <h2 className="mx-auto max-w-2xl font-display text-2xl font-semibold tracking-tight text-foreground md:text-4xl">
-            Step inside the FILI workspace and preview every workflow.
+            Build a calmer, more consistent training rhythm.
           </h2>
           <p className="mx-auto mt-4 max-w-lg text-sm leading-relaxed text-muted-foreground md:text-base">
-            Walk through onboarding, inspect the workout and nutrition planners,
-            or explore the progress analytics dashboard using isolated sample
-            data.
+            Create your account to personalize your workout plan, nutrition
+            targets, daily check-ins, and progress analytics in one workspace.
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-            <Button size="lg" onClick={() => navigate("/onboarding")}>
-              Try onboarding flow
+            <Button
+              size="lg"
+              onClick={() => navigate(isSignedIn ? "/dashboard" : "/register")}
+            >
+              {isSignedIn ? "Go to dashboard" : "Get started"}
               <ArrowRight />
             </Button>
-            <Button
-              variant="outline"
-              size="lg"
-              onClick={() => navigate("/register")}
-            >
-              View registration page
-            </Button>
+            {!isSignedIn && (
+              <Button
+                variant="outline"
+                size="lg"
+                onClick={() => navigate("/login")}
+              >
+                Log in
+              </Button>
+            )}
           </div>
         </div>
       </section>

@@ -1,11 +1,11 @@
-import { requireSessionClient } from "@/lib/supabase/client";
+import { getSupabaseClient, requireSessionClient } from "@/lib/supabase/client";
 import type { FoodRecord } from "@/lib/nutrition/food-database";
 import {
   GeneratedMealPlanSchema,
   type GenerateMealPlanRequest,
   type GeneratedMealPlan,
 } from "@/lib/nutrition/schema";
-import { getLocalIsoDate } from "@/services/workout.service";
+import { getLocalIsoDate, getTodayDayLabel } from "@/services/workout.service";
 import type { Database, DietType } from "@/types/database";
 
 export type MealPlanRow = Database["public"]["Tables"]["meal_plans"]["Row"];
@@ -23,6 +23,55 @@ export interface HydratedMealDay extends MealPlanDayRow {
 
 export interface HydratedMealPlan extends MealPlanRow {
   days: HydratedMealDay[];
+  food_allergies?: string[];
+}
+
+const PLAN_ALLERGIES_STORAGE_PREFIX = "fili:meal-plan-allergies:";
+
+export function saveLocalPlanAllergies(planId: string, allergies: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    const cleaned = Array.from(
+      new Set(allergies.map((a) => a.trim()).filter(Boolean)),
+    );
+    window.localStorage.setItem(
+      `${PLAN_ALLERGIES_STORAGE_PREFIX}${planId}`,
+      JSON.stringify(cleaned),
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadLocalPlanAllergies(planId: string): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(
+      `${PLAN_ALLERGIES_STORAGE_PREFIX}${planId}`,
+    );
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeAllergyLists(existing: string[], incoming: string[]): string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const item of [...existing, ...incoming]) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(trimmed);
+    }
+  }
+  return merged;
 }
 
 export interface MealItemDraft {
@@ -47,12 +96,57 @@ async function requireAuth() {
 export const nutritionService = {
   async generatePlan(
     request: GenerateMealPlanRequest,
+    options?: { signal?: AbortSignal },
   ): Promise<GeneratedMealPlan> {
-    const response = await fetch("/api/nutrition/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    });
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const client = getSupabaseClient();
+    if (client) {
+      const {
+        data: { session },
+      } = await client.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+
+    const requestBody: GenerateMealPlanRequest = {
+      ...request,
+      ...(request.scope === "daily"
+        ? { preferredDayLabel: request.preferredDayLabel ?? getTodayDayLabel() }
+        : {}),
+    };
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 50_000);
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    let response: Response;
+    try {
+      response = await fetch("/api/nutrition/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error("Meal plan generation timed out. Please try again.");
+      }
+      if (options?.signal?.aborted) {
+        const cancelErr = new Error("Generation cancelled.");
+        cancelErr.name = "AbortError";
+        throw cancelErr;
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      options?.signal?.removeEventListener("abort", onExternalAbort);
+    }
 
     const payload = (await response.json().catch(() => null)) as
       | { plan?: unknown; error?: string }
@@ -135,6 +229,7 @@ export const nutritionService = {
       created_at: raw.created_at,
       updated_at: raw.updated_at,
       days: hydratedDays,
+      food_allergies: loadLocalPlanAllergies(raw.id),
     };
   },
 
@@ -311,6 +406,43 @@ export const nutritionService = {
       savedItems = insertedItems ?? [];
     }
 
+    // Persist allergies entered in the meal plan form alongside the plan and merged into nutrition prefs
+    const planAllergies = mergeAllergyLists([], request.foodAllergies ?? []);
+    saveLocalPlanAllergies(createdPlan.id, planAllergies);
+    if (planAllergies.length > 0) {
+      try {
+        const { data: existingPrefs } = await client
+          .from("user_nutrition_preferences")
+          .select("diet_type, food_allergies, dietary_restrictions, food_preferences")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+        const mergedAllergies = mergeAllergyLists(
+          existingPrefs?.food_allergies ?? [],
+          planAllergies,
+        );
+        const mergedRestrictions = mergeAllergyLists(
+          existingPrefs?.dietary_restrictions ?? [],
+          request.dietaryRestrictions ?? [],
+        );
+
+        await client.from("user_nutrition_preferences").upsert(
+          {
+            user_id: user.id,
+            diet_type: existingPrefs?.diet_type ?? request.dietType,
+            food_allergies: mergedAllergies,
+            dietary_restrictions: mergedRestrictions,
+            food_preferences:
+              existingPrefs?.food_preferences ??
+              (request.foodPreferences?.trim() || null),
+          },
+          { onConflict: "user_id" },
+        );
+      } catch {
+        // Non-blocking: plan allergies remain saved locally with the plan
+      }
+    }
+
     // Hydrate directly from insert responses (avoids 4 redundant reload roundtrips)
     const hydratedDays: HydratedMealDay[] = [...createdDays]
       .sort((a, b) => a.day_order - b.day_order)
@@ -321,7 +453,7 @@ export const nutritionService = {
           .sort((a, b) => a.item_order - b.item_order),
       }));
 
-    return { ...createdPlan, days: hydratedDays };
+    return { ...createdPlan, days: hydratedDays, food_allergies: planAllergies };
   },
 
   async addMealItem(

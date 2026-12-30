@@ -37,6 +37,7 @@ import {
   GOAL_CALORIE_ADJUSTMENTS,
   GOAL_PROTEIN_G_PER_KG,
 } from "@/lib/nutrition/calculator";
+import { kgToLbs, lbsToKg } from "@/lib/onboarding/validation";
 import {
   FOOD_DATABASE,
   findFoodById,
@@ -359,11 +360,11 @@ export default function NutritionPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  // Calculator & targets state
-  const [calcAge, setCalcAge] = useState("28");
+  // Calculator & targets state (no hardcoded fake body metrics for new accounts)
+  const [calcAge, setCalcAge] = useState("");
   const [calcGender, setCalcGender] = useState<Gender>("prefer-not-to-say");
-  const [calcHeightCm, setCalcHeightCm] = useState("170");
-  const [calcWeightKg, setCalcWeightKg] = useState("68");
+  const [calcHeightCm, setCalcHeightCm] = useState("");
+  const [calcWeightKg, setCalcWeightKg] = useState("");
   const [calcActivity, setCalcActivity] =
     useState<DailyActivityLevel>("lightly-active");
   const [calcGoal, setCalcGoal] = useState("general-fitness");
@@ -376,6 +377,7 @@ export default function NutritionPage() {
   const [proteinTargetG, setProteinTargetG] = useState(95);
   const [carbsTargetG, setCarbsTargetG] = useState(235);
   const [fatTargetG, setFatTargetG] = useState(52);
+  const [hasSavedTargets, setHasSavedTargets] = useState(false);
   const [savingTargets, setSavingTargets] = useState(false);
 
   // Preferences state
@@ -414,6 +416,23 @@ export default function NutritionPage() {
     "all",
   );
 
+  const unitSystem = isLive
+    ? account?.preferences?.unit_system ?? "metric"
+    : "metric";
+  const isImperial = unitSystem === "imperial";
+
+  const heightDisplayValue = useMemo(() => {
+    const cm = Number(calcHeightCm);
+    if (!calcHeightCm || !Number.isFinite(cm) || cm <= 0) return "";
+    return isImperial ? String(Math.round((cm / 2.54) * 10) / 10) : calcHeightCm;
+  }, [calcHeightCm, isImperial]);
+
+  const weightDisplayValue = useMemo(() => {
+    const kg = Number(calcWeightKg);
+    if (!calcWeightKg || !Number.isFinite(kg) || kg <= 0) return "";
+    return isImperial ? String(kgToLbs(kg)) : calcWeightKg;
+  }, [calcWeightKg, isImperial]);
+
   const estimate = useMemo(
     () =>
       calculateNutritionTargets({
@@ -425,7 +444,7 @@ export default function NutritionPage() {
         goalFocus: calcGoal,
         proteinGramsPerKg: Number(calcProteinPerKg) || undefined,
         fatPercentOfCalories: Number(calcFatPercent) || undefined,
-        customCalorieAdjustment: Number(calcAdjustment),
+        customCalorieAdjustment: Number(calcAdjustment) || 0,
       }),
     [
       calcActivity,
@@ -493,7 +512,9 @@ export default function NutritionPage() {
         setProteinTargetG(savedTargets.protein_target_g ?? 95);
         setCarbsTargetG(savedTargets.carbs_target_g ?? 220);
         setFatTargetG(savedTargets.fat_target_g ?? 55);
+        setHasSavedTargets(true);
       } else {
+        setHasSavedTargets(false);
         const computed = calculateNutritionTargets({
           ageYears: profile?.age_years ?? null,
           gender: profile?.gender ?? null,
@@ -502,10 +523,18 @@ export default function NutritionPage() {
           activityLevel: lifestyle?.daily_activity_level ?? null,
           goalFocus: profile?.goal_focus ?? null,
         });
-        setCalorieTarget(computed.calorieTarget);
-        setProteinTargetG(computed.proteinTargetG);
-        setCarbsTargetG(computed.carbsTargetG);
-        setFatTargetG(computed.fatTargetG);
+        if (
+          computed.hasCompleteInputs &&
+          computed.calorieTarget != null &&
+          computed.proteinTargetG != null &&
+          computed.carbsTargetG != null &&
+          computed.fatTargetG != null
+        ) {
+          setCalorieTarget(computed.calorieTarget);
+          setProteinTargetG(computed.proteinTargetG);
+          setCarbsTargetG(computed.carbsTargetG);
+          setFatTargetG(computed.fatTargetG);
+        }
       }
 
       setPlan(activePlan);
@@ -534,6 +563,16 @@ export default function NutritionPage() {
   };
 
   const applyEstimateToTargets = () => {
+    if (
+      !estimate.hasCompleteInputs ||
+      estimate.calorieTarget == null ||
+      estimate.proteinTargetG == null ||
+      estimate.carbsTargetG == null ||
+      estimate.fatTargetG == null
+    ) {
+      setActionError("Enter your age, height, and weight to calculate an estimate.");
+      return;
+    }
     setCalorieTarget(estimate.calorieTarget);
     setProteinTargetG(estimate.proteinTargetG);
     setCarbsTargetG(estimate.carbsTargetG);
@@ -546,8 +585,9 @@ export default function NutritionPage() {
   const handleSaveTargets = async () => {
     setActionError(null);
     if (!isLive) {
+      setHasSavedTargets(true);
       showTransientSuccess(
-        "Targets updated in local preview memory (connect Supabase to save permanently).",
+        "Targets updated in local preview memory.",
       );
       return;
     }
@@ -559,6 +599,7 @@ export default function NutritionPage() {
         carbs_target_g: carbsTargetG,
         fat_target_g: fatTargetG,
       });
+      setHasSavedTargets(true);
       showTransientSuccess(
         "Estimated daily nutrition targets saved and synced to your dashboard.",
       );
@@ -610,14 +651,24 @@ export default function NutritionPage() {
   ) => {
     setActionError(null);
     if (!isLive) {
-      const localPlan = mapGeneratedToLocalPlan(draft, request);
+      const localPlan: HydratedMealPlan = {
+        ...mapGeneratedToLocalPlan(draft, request),
+        food_allergies: request.foodAllergies ?? [],
+      };
       setPlan(localPlan);
       setActiveDayId(localPlan.days[0]?.id ?? "");
+      if (request.foodAllergies?.length) {
+        const merged = Array.from(
+          new Set([
+            ...allergiesText.split(",").map((s) => s.trim()).filter(Boolean),
+            ...request.foodAllergies,
+          ]),
+        );
+        setAllergiesText(merged.join(", "));
+      }
       setOverwriteOpen(false);
       setPendingDraft(null);
-      showTransientSuccess(
-        "Generated meal plan loaded in preview memory (not saved to Supabase).",
-      );
+      showTransientSuccess("Generated meal plan loaded in preview memory.");
       return;
     }
 
@@ -630,6 +681,28 @@ export default function NutritionPage() {
       );
       setPlan(saved);
       setActiveDayId(saved.days[0]?.id ?? "");
+      if (request.foodAllergies?.length) {
+        const merged = Array.from(
+          new Set([
+            ...allergiesText.split(",").map((s) => s.trim()).filter(Boolean),
+            ...request.foodAllergies,
+          ]),
+        );
+        setAllergiesText(merged.join(", "));
+        setAccount((prev) =>
+          prev
+            ? {
+                ...prev,
+                nutritionPreferences: prev.nutritionPreferences
+                  ? {
+                      ...prev.nutritionPreferences,
+                      food_allergies: merged,
+                    }
+                  : prev.nutritionPreferences,
+              }
+            : prev,
+        );
+      }
       setOverwriteOpen(false);
       setPendingDraft(null);
       showTransientSuccess("Your new meal plan has been saved.");
@@ -922,14 +995,30 @@ export default function NutritionPage() {
     }
   };
 
-  const parsedAllergies = useMemo(
-    () =>
-      allergiesText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [allergiesText],
-  );
+  const parsedAllergies = useMemo(() => {
+    const profileAllergies = allergiesText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const savedProfileAllergies = account?.nutritionPreferences?.food_allergies ?? [];
+    const planAllergies = plan?.food_allergies ?? [];
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const item of [
+      ...profileAllergies,
+      ...savedProfileAllergies,
+      ...planAllergies,
+    ]) {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(trimmed);
+      }
+    }
+    return merged;
+  }, [account?.nutritionPreferences?.food_allergies, allergiesText, plan?.food_allergies]);
 
   const filteredFoodDb = useMemo(() => {
     const q = dbQuery.trim().toLowerCase();
@@ -1467,31 +1556,59 @@ export default function NutritionPage() {
                     type="number"
                     min="14"
                     max="100"
+                    placeholder="Years"
                     value={calcAge}
                     onChange={(e) => setCalcAge(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="calc-height">Height (cm)</Label>
+                  <Label htmlFor="calc-height">
+                    {isImperial ? "Height (in)" : "Height (cm)"}
+                  </Label>
                   <Input
                     id="calc-height"
                     type="number"
-                    min="120"
-                    max="230"
-                    value={calcHeightCm}
-                    onChange={(e) => setCalcHeightCm(e.target.value)}
+                    step={isImperial ? "0.5" : "1"}
+                    min={isImperial ? "47" : "120"}
+                    max={isImperial ? "90" : "230"}
+                    placeholder={isImperial ? "e.g., 67" : "e.g., 170"}
+                    value={heightDisplayValue}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw) {
+                        setCalcHeightCm("");
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (!Number.isFinite(num)) return;
+                      setCalcHeightCm(
+                        isImperial ? String(Math.round(num * 2.54 * 10) / 10) : raw,
+                      );
+                    }}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="calc-weight">Weight (kg)</Label>
+                  <Label htmlFor="calc-weight">
+                    {isImperial ? "Weight (lbs)" : "Weight (kg)"}
+                  </Label>
                   <Input
                     id="calc-weight"
                     type="number"
                     step="0.5"
-                    min="35"
-                    max="250"
-                    value={calcWeightKg}
-                    onChange={(e) => setCalcWeightKg(e.target.value)}
+                    min={isImperial ? "77" : "35"}
+                    max={isImperial ? "550" : "250"}
+                    placeholder={isImperial ? "e.g., 150" : "e.g., 68"}
+                    value={weightDisplayValue}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw) {
+                        setCalcWeightKg("");
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (!Number.isFinite(num)) return;
+                      setCalcWeightKg(isImperial ? String(lbsToKg(num)) : raw);
+                    }}
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1596,34 +1713,49 @@ export default function NutritionPage() {
               </div>
 
               <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-4 text-xs">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="font-semibold text-foreground">
-                    Estimated output ({estimate.equationUsed})
-                  </span>
-                  <span className="font-mono tabular-nums text-muted-foreground">
-                    BMR {estimate.bmr} · TDEE {estimate.tdee} kcal (×
-                    {estimate.activityMultiplier})
-                  </span>
-                </div>
-                <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                  {estimate.calorieTarget} kcal · {estimate.proteinTargetG} g P ·{" "}
-                  {estimate.carbsTargetG} g C · {estimate.fatTargetG} g F
-                </p>
-                {estimate.floorApplied && (
-                  <p className="text-muted-foreground">
-                    Minimum safety floor applied so estimated intake does not drop
-                    below recommended baseline levels.
-                  </p>
+                {estimate.hasCompleteInputs ? (
+                  <>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="font-semibold text-foreground">
+                        Estimated output ({estimate.equationUsed})
+                      </span>
+                      <span className="font-mono tabular-nums text-muted-foreground">
+                        BMR {estimate.bmr} · TDEE {estimate.tdee} kcal (×
+                        {estimate.activityMultiplier})
+                      </span>
+                    </div>
+                    <p className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                      {estimate.calorieTarget} kcal · {estimate.proteinTargetG} g P ·{" "}
+                      {estimate.carbsTargetG} g C · {estimate.fatTargetG} g F
+                    </p>
+                    {estimate.floorApplied && (
+                      <p className="text-muted-foreground">
+                        Minimum safety floor applied so estimated intake does not drop
+                        below recommended baseline levels.
+                      </p>
+                    )}
+                    <p className="text-muted-foreground">{estimate.disclaimer}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={applyEstimateToTargets}
+                    >
+                      Apply estimate to targets
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold text-foreground">
+                      Complete your body metrics to calculate targets
+                    </p>
+                    <p className="text-muted-foreground">
+                      Missing: {estimate.missingFields.join(", ")}. Enter your own
+                      values above (or finish your profile) to compute personalized
+                      calorie and macro estimates.
+                    </p>
+                  </>
                 )}
-                <p className="text-muted-foreground">{estimate.disclaimer}</p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={applyEstimateToTargets}
-                >
-                  Apply estimate to saved targets
-                </Button>
               </div>
             </CardContent>
           </Card>
@@ -1632,11 +1764,14 @@ export default function NutritionPage() {
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg">
-                  Saved Daily Targets (Estimated)
+                  {hasSavedTargets
+                    ? "Saved Daily Targets"
+                    : "Suggested Daily Targets"}
                 </CardTitle>
                 <CardDescription>
-                  Adjust these values anytime; saving updates your Overview dashboard
-                  and AI meal plan defaults.
+                  {hasSavedTargets
+                    ? "Adjust these values anytime; saving updates your Overview dashboard and AI meal plan defaults."
+                    : "Not saved yet — adjust these starting values and click Save daily targets to sync them to your Overview dashboard."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">

@@ -100,12 +100,52 @@ async function syncTodaySessionRecord(
 }
 
 export const workoutService = {
-  async generatePlan(request: GenerateWorkoutRequest): Promise<GeneratedWorkoutPlan> {
-    const response = await fetch("/api/workouts/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
-    });
+  async generatePlan(
+    request: GenerateWorkoutRequest,
+    options?: { signal?: AbortSignal },
+  ): Promise<GeneratedWorkoutPlan> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const client = getSupabaseClient();
+    if (client) {
+      const {
+        data: { session },
+      } = await client.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 50_000);
+    const onExternalAbort = () => controller.abort();
+    options?.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    let response: Response;
+    try {
+      response = await fetch("/api/workouts/generate", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(request),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error("Workout plan generation timed out. Please try again.");
+      }
+      if (options?.signal?.aborted) {
+        const cancelErr = new Error("Generation cancelled.");
+        cancelErr.name = "AbortError";
+        throw cancelErr;
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+      options?.signal?.removeEventListener("abort", onExternalAbort);
+    }
 
     const payload = (await response.json().catch(() => null)) as
       | { plan?: unknown; error?: string }

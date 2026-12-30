@@ -48,29 +48,66 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Per-user / IP sliding-window rate limiter (15 coach messages per 5 minutes)
+// Per-user / IP sliding-window rate limiter
 const COACH_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
 const COACH_RATE_LIMIT_MAX = 15;
-const coachRequestTimestamps = new Map<string, number[]>();
+const PLANNER_RATE_LIMIT_MAX = 10;
+const PLANNER_TIMEOUT_MS = 45_000;
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const rateLimitBuckets = new Map<string, Map<string, number[]>>();
 
-function checkCoachRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+function checkRateLimit(
+  bucketName: string,
+  key: string,
+  maxRequests = COACH_RATE_LIMIT_MAX,
+  windowMs = COACH_RATE_LIMIT_WINDOW_MS,
+): { allowed: boolean; retryAfterSec: number } {
+  let bucket = rateLimitBuckets.get(bucketName);
+  if (!bucket) {
+    bucket = new Map<string, number[]>();
+    rateLimitBuckets.set(bucketName, bucket);
+  }
   const now = Date.now();
-  const windowStart = now - COACH_RATE_LIMIT_WINDOW_MS;
-  const existing = (coachRequestTimestamps.get(key) ?? []).filter(
-    (ts) => ts > windowStart,
-  );
-  if (existing.length >= COACH_RATE_LIMIT_MAX) {
+  const windowStart = now - windowMs;
+  const existing = (bucket.get(key) ?? []).filter((ts) => ts > windowStart);
+  if (existing.length >= maxRequests) {
     const oldestInWindow = existing[0];
     const retryAfterSec = Math.max(
       1,
-      Math.ceil((oldestInWindow + COACH_RATE_LIMIT_WINDOW_MS - now) / 1000),
+      Math.ceil((oldestInWindow + windowMs - now) / 1000),
     );
-    coachRequestTimestamps.set(key, existing);
+    bucket.set(key, existing);
     return { allowed: false, retryAfterSec };
   }
   existing.push(now);
-  coachRequestTimestamps.set(key, existing);
+  bucket.set(key, existing);
   return { allowed: true, retryAfterSec: 0 };
+}
+
+function checkCoachRateLimit(key: string): { allowed: boolean; retryAfterSec: number } {
+  return checkRateLimit("coach", key, COACH_RATE_LIMIT_MAX, COACH_RATE_LIMIT_WINDOW_MS);
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(timeoutMessage);
+          err.name = "TimeoutError";
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 const MEDICAL_WARNING_PATTERN =
@@ -268,6 +305,28 @@ async function startServer() {
   });
 
   app.post("/api/workouts/generate", async (req, res) => {
+    const verifiedUserId = await resolveAuthenticatedUserId(req);
+    if (!verifiedUserId) {
+      res.status(401).json({
+        error: "Please sign in to generate a personalized workout plan.",
+      });
+      return;
+    }
+
+    const limit = checkRateLimit(
+      "workouts",
+      `user:${verifiedUserId}`,
+      PLANNER_RATE_LIMIT_MAX,
+      COACH_RATE_LIMIT_WINDOW_MS,
+    );
+    if (!limit.allowed) {
+      res.setHeader("Retry-After", String(limit.retryAfterSec));
+      res.status(429).json({
+        error: `Too many workout plans generated recently. Please wait ${limit.retryAfterSec} seconds before trying again.`,
+      });
+      return;
+    }
+
     const parsedReq = GenerateWorkoutRequestSchema.safeParse(req.body);
     if (!parsedReq.success) {
       res.status(400).json({
@@ -302,13 +361,12 @@ async function startServer() {
       "You are FILI's workout programming assistant providing general fitness guidance (not medical advice).",
       "Always return valid JSON matching the requested schema.",
       "Rules:",
-      "1. Always return exactly 7 days ordered Mon (1) through Sun (7).",
-      "2. Schedule training sessions on the user's selected availableDays and mark remaining days as recovery days (isRecoveryDay: true, exercises: [] or light mobility guidance).",
-      "3. Strictly exclude exercises that conflict with reported injuries, exercise limitations, or health restrictions.",
-      "4. Cap weekly and per-session volume conservatively based on experience level (beginner: 3-4 exercises, 2-3 sets; intermediate: 4-5 exercises, 3-4 sets; advanced: 5-6 exercises, 3-4 sets).",
-      "5. Prefer exercises from the provided exercise catalog using their exact id as exerciseId and include alternatives IDs from the catalog.",
-      "6. Keep selectionReason concise and explain WHY the movement suits the user's goal, experience, equipment, or safety profile.",
-      "7. Always include practical warmupGuidance and cooldownGuidance for every day, and emphasize never exercising through pain in safetyNote.",
+      "1. Return exactly 7 days ordered Mon (1) through Sun (7).",
+      "2. Schedule training on availableDays and mark remaining days as recovery days (isRecoveryDay: true, exercises: []).",
+      "3. Exclude exercises conflicting with reported injuries, limitations, or health restrictions.",
+      "4. Cap volume conservatively (beginner: 3-4 exercises, 2-3 sets; intermediate: 4-5 exercises, 3-4 sets; advanced: 5-6 exercises, 3-4 sets).",
+      "5. Prefer exact catalog ids and concise instructions/selectionReason so generation is fast.",
+      "6. Include practical warmupGuidance, cooldownGuidance, and a pain-safety note in safetyNote.",
     ].join("\n");
 
     const userPrompt = JSON.stringify({
@@ -317,20 +375,24 @@ async function startServer() {
     });
 
     try {
-      const interaction = await ai.interactions.create({
-        model: "gemini-helium",
-        system_instruction: systemInstruction,
-        input: `Create a safe, structured 7-day weekly workout plan tailored to this user profile and exercise catalog:\n\n${userPrompt}`,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: WORKOUT_PLAN_JSON_SCHEMA,
-        },
-        generation_config: {
-          thinking_level: "low",
-        },
-        store: false,
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: "gemini-3.5-flash-lite",
+          system_instruction: systemInstruction,
+          input: `Create a safe 7-day weekly workout plan tailored to this profile and catalog:\n${userPrompt}`,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: WORKOUT_PLAN_JSON_SCHEMA,
+          },
+          generation_config: {
+            thinking_level: "minimal",
+          },
+          store: false,
+        }),
+        PLANNER_TIMEOUT_MS,
+        "Workout generation timed out. Please try again.",
+      );
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
@@ -360,6 +422,10 @@ async function startServer() {
 
       res.json({ plan: validatedPlan.data });
     } catch (err) {
+      if (err instanceof Error && err.name === "TimeoutError") {
+        res.status(504).json({ error: err.message });
+        return;
+      }
       const message = err instanceof Error ? err.message : "Upstream AI error";
       const lower = message.toLowerCase();
       if (lower.includes("429") || lower.includes("resource_exhausted")) {
@@ -383,6 +449,28 @@ async function startServer() {
   });
 
   app.post("/api/nutrition/generate", async (req, res) => {
+    const verifiedUserId = await resolveAuthenticatedUserId(req);
+    if (!verifiedUserId) {
+      res.status(401).json({
+        error: "Please sign in to generate a personalized meal plan.",
+      });
+      return;
+    }
+
+    const limit = checkRateLimit(
+      "nutrition",
+      `user:${verifiedUserId}`,
+      PLANNER_RATE_LIMIT_MAX,
+      COACH_RATE_LIMIT_WINDOW_MS,
+    );
+    if (!limit.allowed) {
+      res.setHeader("Retry-After", String(limit.retryAfterSec));
+      res.status(429).json({
+        error: `Too many meal plans generated recently. Please wait ${limit.retryAfterSec} seconds before trying again.`,
+      });
+      return;
+    }
+
     const parsedReq = GenerateMealPlanRequestSchema.safeParse(req.body);
     if (!parsedReq.success) {
       res.status(400).json({
@@ -402,9 +490,21 @@ async function startServer() {
     }
 
     const profile = parsedReq.data;
-    const compatibleFoods = FOOD_DATABASE.filter((food) =>
-      isFoodCompatibleWithDiet(food, profile.dietType),
-    ).map((food) => ({
+    const allergyTerms = profile.foodAllergies
+      .map((a) => a.trim().toLowerCase())
+      .filter(Boolean);
+
+    const compatibleFoods = FOOD_DATABASE.filter((food) => {
+      if (!isFoodCompatibleWithDiet(food, profile.dietType)) return false;
+      if (allergyTerms.length === 0) return true;
+      const foodAllergens = food.allergens.map((a) => a.toLowerCase());
+      const nameLower = food.name.toLowerCase();
+      return !allergyTerms.some(
+        (term) =>
+          foodAllergens.some((a) => a.includes(term) || term.includes(a)) ||
+          nameLower.includes(term),
+      );
+    }).map((food) => ({
       id: food.id,
       name: food.name,
       servingSize: food.servingSize,
@@ -418,21 +518,22 @@ async function startServer() {
     }));
 
     const expectedDayCount = profile.scope === "weekly" ? 7 : 1;
+    const dailyDayLabel =
+      profile.preferredDayLabel ?? WEEKDAY_SHORT[new Date().getDay()];
 
     const systemInstruction = [
       "You are FILI's practical nutrition planning assistant providing general nutrition guidance (not medical nutrition therapy).",
       "Always return valid JSON matching the requested schema.",
       "Rules:",
-      `1. Return exactly ${expectedDayCount} day(s) in the days array (if weekly, Mon=1 through Sun=7; if daily, dayOrder=1).`,
-      "2. Include items across all four slots every day: breakfast, lunch, snack, and dinner (roughly 5–10 food items per day).",
-      "3. Strictly honor dietType (vegetarian excludes meat/fish/egg; vegan excludes meat/fish/egg/dairy; eggetarian excludes meat/fish; non-vegetarian allows all compatible foods).",
-      "4. Strictly avoid all listed foodAllergies and dietaryRestrictions.",
-      "5. Build meals using the provided verified foodCatalog entries wherever possible. Scale macros mathematically when choosing multiple servings (e.g., 2 rotis = 2x values) and copy the exact source string from foodCatalog. Do NOT invent ungrounded nutritional values.",
-      "6. Aim each day's total calories and macros reasonably close to the user's estimated targets.",
-      "7. When preferAffordableIndian is true, favor everyday affordable Indian staples (roti, dal, rajma, chole, rice, curd, paneer/tofu/soya, eggs/chicken/fish if allowed, oats, banana/apple/guava, seasonal vegetables).",
-      "8. Adapt preparationNote to the user's scheduleNote when provided (e.g., quick breakfasts, batch-prepped dal/rice).",
-      "9. Explain clearly in selectionReason why each meal supports the user's goal, protein target, or schedule, and list 2–3 practical alternatives.",
-      "10. In nutritionGuidance, state clearly that targets and portions are practical estimates, not medical advice.",
+      profile.scope === "weekly"
+        ? "1. Return exactly 7 days ordered Mon=1 through Sun=7."
+        : `1. Return exactly ${expectedDayCount} day with dayOrder=1 and dayLabel="${dailyDayLabel}".`,
+      "2. Include items across all four slots every day: breakfast, lunch, snack, and dinner (5–8 items per day).",
+      "3. Strictly honor dietType, foodAllergies, and dietaryRestrictions.",
+      "4. Build meals using the provided verified foodCatalog entries, scaling macros accurately and copying the exact source string.",
+      "5. Aim each day's total calories and macros close to the user's targets.",
+      "6. Favor everyday affordable Indian staples when preferAffordableIndian is true.",
+      "7. Keep selectionReason, preparationNote, and alternatives concise. State in nutritionGuidance that targets are estimates, not medical advice.",
     ].join("\n");
 
     const userPrompt = JSON.stringify({
@@ -441,20 +542,24 @@ async function startServer() {
     });
 
     try {
-      const interaction = await ai.interactions.create({
-        model: "gemini-helium",
-        system_instruction: systemInstruction,
-        input: `Create a practical, editable ${profile.scope} Indian-friendly meal plan grounded strictly in the provided foodCatalog:\n\n${userPrompt}`,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: MEAL_PLAN_JSON_SCHEMA,
-        },
-        generation_config: {
-          thinking_level: "low",
-        },
-        store: false,
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: "gemini-3.5-flash-lite",
+          system_instruction: systemInstruction,
+          input: `Create a practical ${profile.scope} Indian-friendly meal plan grounded strictly in foodCatalog:\n${userPrompt}`,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: MEAL_PLAN_JSON_SCHEMA,
+          },
+          generation_config: {
+            thinking_level: "minimal",
+          },
+          store: false,
+        }),
+        PLANNER_TIMEOUT_MS,
+        "Meal plan generation timed out. Please try again.",
+      );
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
@@ -482,8 +587,26 @@ async function startServer() {
         return;
       }
 
-      res.json({ plan: validatedPlan.data });
+      const normalizedPlan =
+        profile.scope === "daily" && validatedPlan.data.days.length > 0
+          ? {
+              ...validatedPlan.data,
+              days: [
+                {
+                  ...validatedPlan.data.days[0],
+                  dayOrder: 1,
+                  dayLabel: dailyDayLabel,
+                },
+              ],
+            }
+          : validatedPlan.data;
+
+      res.json({ plan: normalizedPlan });
     } catch (err) {
+      if (err instanceof Error && err.name === "TimeoutError") {
+        res.status(504).json({ error: err.message });
+        return;
+      }
       const message = err instanceof Error ? err.message : "Upstream AI error";
       const lower = message.toLowerCase();
       if (lower.includes("429") || lower.includes("resource_exhausted")) {

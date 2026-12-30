@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -37,6 +37,7 @@ import {
   type MealItemDraft,
   type MealPlanItemRow,
 } from "@/services/nutrition.service";
+import { getTodayDayLabel } from "@/services/workout.service";
 import type { DietType } from "@/types/database";
 
 const MEAL_SLOTS: Array<{ id: "breakfast" | "lunch" | "snack" | "dinner"; label: string }> = [
@@ -83,6 +84,23 @@ export function GenerateMealPlanDialog({
   const [preferAffordableIndian, setPreferAffordableIndian] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancel = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setSubmitting(false);
+    setError(null);
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -131,6 +149,7 @@ export function GenerateMealPlanDialog({
       foodPreferences: foodPreferences.trim(),
       scheduleNote: scheduleNote.trim(),
       preferAffordableIndian,
+      ...(scope === "daily" ? { preferredDayLabel: getTodayDayLabel() } : {}),
     });
 
     if (!parsed.success) {
@@ -141,24 +160,49 @@ export function GenerateMealPlanDialog({
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setSubmitting(true);
     try {
-      const plan = await nutritionService.generatePlan(parsed.data);
+      const plan = await nutritionService.generatePlan(parsed.data, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
       onOpenChange(false);
       onPlanGenerated(plan, parsed.data);
     } catch (err) {
+      if (
+        (err instanceof Error && err.name === "AbortError") ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : "Unable to generate meal plan right now.",
       );
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          handleCancel();
+        } else {
+          onOpenChange(true);
+        }
+      }}
+    >
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
@@ -311,8 +355,7 @@ export function GenerateMealPlanDialog({
             <Button
               type="button"
               variant="outline"
-              disabled={submitting}
-              onClick={() => onOpenChange(false)}
+              onClick={handleCancel}
             >
               Cancel
             </Button>

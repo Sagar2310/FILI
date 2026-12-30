@@ -19,12 +19,13 @@ import {
   type FoodRecord,
 } from "@/lib/nutrition/food-database";
 import { kgToLbs, lbsToKg } from "@/lib/onboarding/validation";
-import type {
-  MealLogRow,
-  SleepLogRow,
-  WaterLogRow,
-  WeightLogRow,
-  WorkoutSessionRow,
+import {
+  getLocalIsoDate,
+  type MealLogRow,
+  type SleepLogRow,
+  type WaterLogRow,
+  type WeightLogRow,
+  type WorkoutSessionRow,
 } from "@/services/tracker.service";
 import type { UnitSystem } from "@/types/database";
 
@@ -145,9 +146,15 @@ export function FoodSearchMealDialog({
     );
   }, [calories, editingMeal, existingMealsOnDate, loggedDate, mealSlot, title]);
 
+  const todayIso = getLocalIsoDate();
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (loggedDate > todayIso) {
+      setError("Future dates cannot be logged for meals.");
+      return;
+    }
     if (title.trim().length < 2) {
       setError("Search and pick a food or enter a meal name.");
       return;
@@ -275,6 +282,7 @@ export function FoodSearchMealDialog({
               <Input
                 id="tm-date"
                 type="date"
+                max={todayIso}
                 value={loggedDate}
                 onChange={(e) => setLoggedDate(e.target.value)}
                 required
@@ -431,9 +439,15 @@ export function EditWaterDialog({
     setAmountMl(String(editingWater?.amount_ml ?? 250));
   }, [open, editingWater, defaultDate]);
 
+  const todayIso = getLocalIsoDate();
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (loggedDate > todayIso) {
+      setError("Future dates cannot be logged for water intake.");
+      return;
+    }
     const num = Number(amountMl);
     if (!Number.isFinite(num) || num <= 0 || num > 4000) {
       setError("Enter a serving between 1 ml and 4,000 ml.");
@@ -466,6 +480,7 @@ export function EditWaterDialog({
             <Input
               id="tw-date"
               type="date"
+              max={todayIso}
               value={loggedDate}
               onChange={(e) => setLoggedDate(e.target.value)}
               required
@@ -573,9 +588,15 @@ export function EditWeightDialog({
   const willUpdateExisting =
     !editingWeight && existingDates.includes(loggedDate);
 
+  const todayIso = getLocalIsoDate();
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (loggedDate > todayIso) {
+      setError("Future dates cannot be logged for body weight.");
+      return;
+    }
     const num = Number(value);
     if (!Number.isFinite(num) || num <= 0) {
       setError(`Enter a valid weight in ${unitLabel}.`);
@@ -616,6 +637,7 @@ export function EditWeightDialog({
             <Input
               id="twt-date"
               type="date"
+              max={todayIso}
               value={loggedDate}
               onChange={(e) => setLoggedDate(e.target.value)}
               required
@@ -888,9 +910,15 @@ export function EditSleepDialog({
     }
   }, [open, editingSleep, defaultDate]);
 
+  const todayIso = getLocalIsoDate();
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (loggedDate > todayIso) {
+      setError("Future dates cannot be logged for sleep.");
+      return;
+    }
     const num = Number(hours);
     if (!Number.isFinite(num) || num < 0.5 || num > 18) {
       setError("Enter sleep duration between 0.5 and 18 hours.");
@@ -928,6 +956,7 @@ export function EditSleepDialog({
               <Input
                 id="ts-date"
                 type="date"
+                max={todayIso}
                 value={loggedDate}
                 onChange={(e) => setLoggedDate(e.target.value)}
                 required

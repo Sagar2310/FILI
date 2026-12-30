@@ -656,7 +656,7 @@ export default function ProgressPage() {
               {summary.completedWorkouts}
               <span className="ml-1.5 text-xs font-normal text-muted-foreground">
                 {summary.expectedWorkoutsInPeriod != null
-                  ? `/ ${summary.expectedWorkoutsInPeriod} planned (${summary.workoutAdherencePct ?? 0}%)`
+                  ? `/ ${summary.expectedWorkoutsInPeriod} target (${summary.workoutAdherencePct ?? 0}%)`
                   : "completed"}
               </span>
             </CardTitle>

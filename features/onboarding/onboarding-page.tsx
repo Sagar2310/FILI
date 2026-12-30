@@ -36,28 +36,89 @@ import type { GoalFocus } from "@/types/database";
 import { cn } from "@/lib/utils";
 
 const STEPS = [
-  { number: 1, title: "Personal information", subtitle: "Your body baseline and calculated age.", skippable: false },
-  { number: 2, title: "Fitness experience", subtitle: "Select the level that best matches your background.", skippable: false },
-  { number: 3, title: "Fitness goals", subtitle: "Pick the outcomes you care about most right now.", skippable: false },
-  { number: 4, title: "Lifestyle", subtitle: "Schedule, work cadence, and preferred training environment.", skippable: true },
-  { number: 5, title: "Nutrition preferences", subtitle: "Dietary pattern, allergies, and food preferences.", skippable: true },
-  { number: 6, title: "Safety information", subtitle: "Injuries, limitations, and health considerations.", skippable: true },
+  { number: 1, title: "Personal information", shortLabel: "Personal", subtitle: "Your body baseline and calculated age.", skippable: false },
+  { number: 2, title: "Fitness experience", shortLabel: "Experience", subtitle: "Select the level that best matches your background.", skippable: false },
+  { number: 3, title: "Fitness goals", shortLabel: "Goals", subtitle: "Pick the outcomes you care about most right now.", skippable: false },
+  { number: 4, title: "Lifestyle", shortLabel: "Lifestyle", subtitle: "Schedule, work cadence, and preferred training environment.", skippable: true },
+  { number: 5, title: "Nutrition preferences", shortLabel: "Nutrition", subtitle: "Dietary pattern, allergies, and food preferences.", skippable: true },
+  { number: 6, title: "Safety information", shortLabel: "Safety", subtitle: "Injuries, limitations, and health considerations.", skippable: true },
 ] as const;
+
+const ONBOARDING_DRAFT_PREFIX = "fili:onboarding-draft:";
+
+function getDraftKey(userId?: string | null): string {
+  return `${ONBOARDING_DRAFT_PREFIX}${userId || "preview"}`;
+}
+
+function loadDraft(userId?: string | null): { step: number; form: OnboardingFormState } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(getDraftKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { step?: unknown; form?: unknown };
+    if (!parsed || typeof parsed.form !== "object" || parsed.form === null) {
+      return null;
+    }
+    const safeStep =
+      typeof parsed.step === "number" && parsed.step >= 1 && parsed.step <= STEPS.length
+        ? Math.round(parsed.step)
+        : 1;
+    return {
+      step: safeStep,
+      form: { ...INITIAL_ONBOARDING_STATE, ...(parsed.form as Partial<OnboardingFormState>) },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveDraft(userId: string | null | undefined, step: number, form: OnboardingFormState) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(getDraftKey(userId), JSON.stringify({ step, form }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearDraft(userId?: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(getDraftKey(userId));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export default function OnboardingPage() {
   const { navigate } = useAppRoute();
   const { user, isConfigured } = useAuth();
   const isLive = Boolean(user && isConfigured);
 
-  const [step, setStep] = useState(1);
-  const [form, setForm] = useState<OnboardingFormState>(INITIAL_ONBOARDING_STATE);
+  const [step, setStep] = useState(() => loadDraft(user?.id)?.step ?? 1);
+  const [form, setForm] = useState<OnboardingFormState>(
+    () => loadDraft(user?.id)?.form ?? INITIAL_ONBOARDING_STATE,
+  );
   const [loadingExisting, setLoadingExisting] = useState(isLive);
+  const [draftHydrated, setDraftHydrated] = useState(!isLive);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Persist draft on every change after initial hydration so refreshing keeps answers & step
+  useEffect(() => {
+    if (!draftHydrated) return;
+    saveDraft(user?.id, step, form);
+  }, [draftHydrated, form, step, user?.id]);
 
   // Pre-fill existing saved profile so revisiting onboarding never duplicates or wipes data
   useEffect(() => {
     if (!isLive) {
+      const existingDraft = loadDraft(null);
+      if (existingDraft) {
+        setStep(existingDraft.step);
+        setForm(existingDraft.form);
+      }
+      setDraftHydrated(true);
       return;
     }
     let mounted = true;
@@ -65,15 +126,16 @@ export default function OnboardingPage() {
 
     accountService
       .getSnapshot()
-      .then(({ profile, lifestyle, nutritionPreferences, safetyProfile, preferences }) => {
+      .then(({ profile, lifestyle, nutritionPreferences, safetyProfile, preferences, settings }) => {
         if (!mounted) return;
+        const draft = loadDraft(user?.id);
         const unitSystem = preferences?.unit_system ?? "metric";
         const heightUnit = unitSystem === "imperial" ? "ft" : "cm";
         const weightUnit = unitSystem === "imperial" ? "lbs" : "kg";
         const ftIn =
           profile?.height_cm != null ? cmToFeetInches(profile.height_cm) : null;
 
-        setForm({
+        const serverForm: OnboardingFormState = {
           fullName: profile?.full_name ?? "",
           dateOfBirth: profile?.date_of_birth ?? "",
           gender: profile?.gender ?? "",
@@ -118,19 +180,38 @@ export default function OnboardingPage() {
           injuries: safetyProfile?.injuries ?? "",
           exerciseLimitations: safetyProfile?.exercise_limitations ?? "",
           healthRestrictions: safetyProfile?.health_restrictions ?? "",
-        });
+        };
+
+        // If user is mid-onboarding and has an in-progress draft, preserve it across refresh
+        if (!settings?.onboarding_completed && draft) {
+          setStep(draft.step);
+          setForm({
+            ...serverForm,
+            ...draft.form,
+          });
+        } else {
+          setForm(serverForm);
+        }
       })
       .catch(() => {
-        // Leave empty defaults if initial fetch fails
+        // Keep local draft if initial fetch fails
+        const draft = loadDraft(user?.id);
+        if (mounted && draft) {
+          setStep(draft.step);
+          setForm(draft.form);
+        }
       })
       .finally(() => {
-        if (mounted) setLoadingExisting(false);
+        if (mounted) {
+          setLoadingExisting(false);
+          setDraftHydrated(true);
+        }
       });
 
     return () => {
       mounted = false;
     };
-  }, [isLive]);
+  }, [isLive, user?.id]);
 
   const updateForm = (patch: Partial<OnboardingFormState>) => {
     setError(null);
@@ -182,6 +263,7 @@ export default function OnboardingPage() {
     }
 
     if (!isLive) {
+      clearDraft(null);
       navigate("/dashboard");
       return;
     }
@@ -240,6 +322,7 @@ export default function OnboardingPage() {
       if (form.gender) {
         saveStoredProfileGender(form.gender, user?.id);
       }
+      clearDraft(user?.id);
       navigate("/dashboard");
     } catch (err) {
       setError(
@@ -311,7 +394,7 @@ export default function OnboardingPage() {
                     : "text-muted-foreground",
               )}
             >
-              {s.number}. {s.title.split(" ")[0]}
+              {s.number}. {s.shortLabel}
             </button>
           ))}
         </div>

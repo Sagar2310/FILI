@@ -14,7 +14,9 @@ import AiCoachPage from "@/features/ai-coach/ai-coach-page";
 import ProgressPage from "@/features/progress/progress-page";
 import HouseholdPage from "@/features/household/household-page";
 import SettingsPage from "@/features/settings/settings-page";
+import { Button } from "@/components/ui/button";
 import { useAppRoute } from "@/hooks/use-app-route";
+import { useAuth } from "@/hooks/use-auth";
 import type { Theme } from "@/hooks/use-theme";
 
 interface AppRouterViewProps {
@@ -26,7 +28,9 @@ export default function AppRouterView({
   theme,
   onToggleTheme,
 }: AppRouterViewProps) {
-  const { route } = useAppRoute();
+  const { route, navigate } = useAppRoute();
+  const { user, isConfigured } = useAuth();
+  const isSignedIn = Boolean(user && isConfigured);
 
   switch (route) {
     case "/login":
@@ -39,7 +43,7 @@ export default function AppRouterView({
       return <ResetPasswordPage />;
     case "/onboarding":
       return (
-        <ProtectedRoute>
+        <ProtectedRoute requireOnboarding={false}>
           <OnboardingPage />
         </ProtectedRoute>
       );
@@ -96,6 +100,30 @@ export default function AppRouterView({
         <ProtectedRoute>
           <SettingsPage theme={theme} onToggleTheme={onToggleTheme} />
         </ProtectedRoute>
+      );
+    case "/404":
+      return (
+        <section className="mx-auto flex min-h-[65vh] max-w-lg flex-col items-center justify-center px-6 py-20 text-center">
+          <p className="font-mono text-xs font-semibold uppercase tracking-[0.16em] text-primary">
+            404
+          </p>
+          <h1 className="mt-3 font-display text-3xl font-bold tracking-tight text-foreground">
+            Page not found
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+            The page you&apos;re looking for doesn&apos;t exist or may have been moved.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <Button onClick={() => navigate(isSignedIn ? "/dashboard" : "/")}>
+              {isSignedIn ? "Go to dashboard" : "Back to home"}
+            </Button>
+            {!isSignedIn && (
+              <Button variant="outline" onClick={() => navigate("/login")}>
+                Log in
+              </Button>
+            )}
+          </div>
+        </section>
       );
     case "/":
     default:

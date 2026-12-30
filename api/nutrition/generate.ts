@@ -7,14 +7,23 @@ import {
   GeneratedMealPlanSchema,
 } from "../../lib/nutrition/schema.ts";
 import {
+  checkRateLimit,
   getGeminiClient,
   handleGeminiError,
   parseJsonBody,
   requireMethod,
+  resolveAuthenticatedUserId,
   sendJson,
+  withTimeout,
   type ApiRequest,
   type ApiResponse,
 } from "../_lib/runtime.ts";
+
+const NUTRITION_MODEL = "gemini-3.5-flash-lite";
+const NUTRITION_RATE_LIMIT_MAX = 10;
+const NUTRITION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const NUTRITION_TIMEOUT_MS = 45_000;
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 const MEAL_PLAN_JSON_SCHEMA = {
   type: "object",
@@ -82,6 +91,28 @@ const MEAL_PLAN_JSON_SCHEMA = {
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!requireMethod(req, res, "POST")) return;
 
+  const verifiedUserId = await resolveAuthenticatedUserId(req);
+  if (!verifiedUserId) {
+    sendJson(res, 401, {
+      error: "Please sign in to generate a personalized meal plan.",
+    });
+    return;
+  }
+
+  const limit = checkRateLimit(
+    "nutrition",
+    `user:${verifiedUserId}`,
+    NUTRITION_RATE_LIMIT_MAX,
+    NUTRITION_RATE_LIMIT_WINDOW_MS,
+  );
+  if (!limit.allowed) {
+    res.setHeader("Retry-After", String(limit.retryAfterSec));
+    sendJson(res, 429, {
+      error: `Too many meal plans generated recently. Please wait ${limit.retryAfterSec} seconds before trying again.`,
+    });
+    return;
+  }
+
   const bodyResult = await parseJsonBody(req);
   if (!bodyResult.ok) {
     sendJson(res, bodyResult.status, { error: bodyResult.error });
@@ -107,9 +138,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   const profile = parsedReq.data;
-  const compatibleFoods = FOOD_DATABASE.filter((food) =>
-    isFoodCompatibleWithDiet(food, profile.dietType),
-  ).map((food) => ({
+  const allergyTerms = profile.foodAllergies
+    .map((a) => a.trim().toLowerCase())
+    .filter(Boolean);
+
+  const compatibleFoods = FOOD_DATABASE.filter((food) => {
+    if (!isFoodCompatibleWithDiet(food, profile.dietType)) return false;
+    if (allergyTerms.length === 0) return true;
+    const foodAllergens = food.allergens.map((a) => a.toLowerCase());
+    const nameLower = food.name.toLowerCase();
+    return !allergyTerms.some(
+      (term) =>
+        foodAllergens.some((a) => a.includes(term) || term.includes(a)) ||
+        nameLower.includes(term),
+    );
+  }).map((food) => ({
     id: food.id,
     name: food.name,
     servingSize: food.servingSize,
@@ -123,21 +166,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }));
 
   const expectedDayCount = profile.scope === "weekly" ? 7 : 1;
+  const dailyDayLabel =
+    profile.preferredDayLabel ?? WEEKDAY_SHORT[new Date().getDay()];
 
   const systemInstruction = [
     "You are FILI's practical nutrition planning assistant providing general nutrition guidance (not medical nutrition therapy).",
     "Always return valid JSON matching the requested schema.",
     "Rules:",
-    `1. Return exactly ${expectedDayCount} day(s) in the days array (if weekly, Mon=1 through Sun=7; if daily, dayOrder=1).`,
-    "2. Include items across all four slots every day: breakfast, lunch, snack, and dinner (roughly 5–10 food items per day).",
-    "3. Strictly honor dietType (vegetarian excludes meat/fish/egg; vegan excludes meat/fish/egg/dairy; eggetarian excludes meat/fish; non-vegetarian allows all compatible foods).",
-    "4. Strictly avoid all listed foodAllergies and dietaryRestrictions.",
-    "5. Build meals using the provided verified foodCatalog entries wherever possible. Scale macros mathematically when choosing multiple servings (e.g., 2 rotis = 2x values) and copy the exact source string from foodCatalog. Do NOT invent ungrounded nutritional values.",
-    "6. Aim each day's total calories and macros reasonably close to the user's estimated targets.",
-    "7. When preferAffordableIndian is true, favor everyday affordable Indian staples (roti, dal, rajma, chole, rice, curd, paneer/tofu/soya, eggs/chicken/fish if allowed, oats, banana/apple/guava, seasonal vegetables).",
-    "8. Adapt preparationNote to the user's scheduleNote when provided (e.g., quick breakfasts, batch-prepped dal/rice).",
-    "9. Explain clearly in selectionReason why each meal supports the user's goal, protein target, or schedule, and list 2–3 practical alternatives.",
-    "10. In nutritionGuidance, state clearly that targets and portions are practical estimates, not medical advice.",
+    profile.scope === "weekly"
+      ? "1. Return exactly 7 days ordered Mon=1 through Sun=7."
+      : `1. Return exactly ${expectedDayCount} day with dayOrder=1 and dayLabel="${dailyDayLabel}".`,
+    "2. Include items across all four slots every day: breakfast, lunch, snack, and dinner (5–8 items per day).",
+    "3. Strictly honor dietType, foodAllergies, and dietaryRestrictions.",
+    "4. Build meals using the provided verified foodCatalog entries, scaling macros accurately and copying the exact source string.",
+    "5. Aim each day's total calories and macros close to the user's targets.",
+    "6. Favor everyday affordable Indian staples when preferAffordableIndian is true.",
+    "7. Keep selectionReason, preparationNote, and alternatives concise. State in nutritionGuidance that targets are estimates, not medical advice.",
   ].join("\n");
 
   const userPrompt = JSON.stringify({
@@ -146,20 +190,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   });
 
   try {
-    const interaction = await ai.interactions.create({
-      model: "gemini-helium",
-      system_instruction: systemInstruction,
-      input: `Create a practical, editable ${profile.scope} Indian-friendly meal plan grounded strictly in the provided foodCatalog:\n\n${userPrompt}`,
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: MEAL_PLAN_JSON_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: "low",
-      },
-      store: false,
-    });
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: NUTRITION_MODEL,
+        system_instruction: systemInstruction,
+        input: `Create a practical ${profile.scope} Indian-friendly meal plan grounded strictly in foodCatalog:\n${userPrompt}`,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: MEAL_PLAN_JSON_SCHEMA,
+        },
+        generation_config: {
+          thinking_level: "minimal",
+        },
+        store: false,
+      }),
+      NUTRITION_TIMEOUT_MS,
+      "Meal plan generation timed out. Please try again.",
+    );
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
@@ -187,8 +235,26 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
-    sendJson(res, 200, { plan: validatedPlan.data });
+    const normalizedPlan =
+      profile.scope === "daily" && validatedPlan.data.days.length > 0
+        ? {
+            ...validatedPlan.data,
+            days: [
+              {
+                ...validatedPlan.data.days[0],
+                dayOrder: 1,
+                dayLabel: dailyDayLabel,
+              },
+            ],
+          }
+        : validatedPlan.data;
+
+    sendJson(res, 200, { plan: normalizedPlan });
   } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      sendJson(res, 504, { error: err.message });
+      return;
+    }
     handleGeminiError(res, err, "Unable to generate meal plan right now. Please try again.");
   }
 }

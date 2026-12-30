@@ -94,14 +94,11 @@ export default function DashboardOverviewPage() {
     setLoading(true);
     setError(null);
     try {
-      const accountSnap = await accountService.getSnapshot();
-      // Redirect users who have not finished onboarding
-      if (!accountSnap.settings?.onboarding_completed) {
-        navigate("/onboarding");
-        return;
-      }
+      const [accountSnap, dashData] = await Promise.all([
+        accountService.getSnapshot(),
+        dashboardService.loadDashboard(),
+      ]);
       setSnapshot(accountSnap);
-      const dashData = await dashboardService.loadDashboard();
       setData(dashData);
     } catch (err) {
       setError(
@@ -112,7 +109,7 @@ export default function DashboardOverviewPage() {
     } finally {
       setLoading(false);
     }
-  }, [navigate]);
+  }, []);
 
   useEffect(() => {
     if (!isLive) {
@@ -471,7 +468,7 @@ export default function DashboardOverviewPage() {
             <p className="text-xs text-muted-foreground tabular-nums">
               {waterProgressPct != null
                 ? `${waterProgressPct}% of daily hydration target`
-                : `Logged today across ${data?.todayWater.length ?? 0} entries`}
+                : `Logged today across ${data?.todayWater.length ?? 0} ${(data?.todayWater.length ?? 0) === 1 ? "entry" : "entries"}`}
             </p>
           </CardContent>
         </Card>

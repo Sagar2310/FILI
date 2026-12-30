@@ -4,14 +4,22 @@ import {
   GeneratedWorkoutPlanSchema,
 } from "../../lib/workouts/schema.ts";
 import {
+  checkRateLimit,
   getGeminiClient,
   handleGeminiError,
   parseJsonBody,
   requireMethod,
+  resolveAuthenticatedUserId,
   sendJson,
+  withTimeout,
   type ApiRequest,
   type ApiResponse,
 } from "../_lib/runtime.ts";
+
+const WORKOUT_MODEL = "gemini-3.5-flash-lite";
+const WORKOUT_RATE_LIMIT_MAX = 10;
+const WORKOUT_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
+const WORKOUT_TIMEOUT_MS = 45_000;
 
 const WORKOUT_PLAN_JSON_SCHEMA = {
   type: "object",
@@ -108,6 +116,28 @@ const WORKOUT_PLAN_JSON_SCHEMA = {
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!requireMethod(req, res, "POST")) return;
 
+  const verifiedUserId = await resolveAuthenticatedUserId(req);
+  if (!verifiedUserId) {
+    sendJson(res, 401, {
+      error: "Please sign in to generate a personalized workout plan.",
+    });
+    return;
+  }
+
+  const limit = checkRateLimit(
+    "workouts",
+    `user:${verifiedUserId}`,
+    WORKOUT_RATE_LIMIT_MAX,
+    WORKOUT_RATE_LIMIT_WINDOW_MS,
+  );
+  if (!limit.allowed) {
+    res.setHeader("Retry-After", String(limit.retryAfterSec));
+    sendJson(res, 429, {
+      error: `Too many workout plans generated recently. Please wait ${limit.retryAfterSec} seconds before trying again.`,
+    });
+    return;
+  }
+
   const bodyResult = await parseJsonBody(req);
   if (!bodyResult.ok) {
     sendJson(res, bodyResult.status, { error: bodyResult.error });
@@ -148,13 +178,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     "You are FILI's workout programming assistant providing general fitness guidance (not medical advice).",
     "Always return valid JSON matching the requested schema.",
     "Rules:",
-    "1. Always return exactly 7 days ordered Mon (1) through Sun (7).",
-    "2. Schedule training sessions on the user's selected availableDays and mark remaining days as recovery days (isRecoveryDay: true, exercises: [] or light mobility guidance).",
-    "3. Strictly exclude exercises that conflict with reported injuries, exercise limitations, or health restrictions.",
-    "4. Cap weekly and per-session volume conservatively based on experience level (beginner: 3-4 exercises, 2-3 sets; intermediate: 4-5 exercises, 3-4 sets; advanced: 5-6 exercises, 3-4 sets).",
-    "5. Prefer exercises from the provided exercise catalog using their exact id as exerciseId and include alternatives IDs from the catalog.",
-    "6. Keep selectionReason concise and explain WHY the movement suits the user's goal, experience, equipment, or safety profile.",
-    "7. Always include practical warmupGuidance and cooldownGuidance for every day, and emphasize never exercising through pain in safetyNote.",
+    "1. Return exactly 7 days ordered Mon (1) through Sun (7).",
+    "2. Schedule training on availableDays and mark remaining days as recovery days (isRecoveryDay: true, exercises: []).",
+    "3. Exclude exercises conflicting with reported injuries, limitations, or health restrictions.",
+    "4. Cap volume conservatively (beginner: 3-4 exercises, 2-3 sets; intermediate: 4-5 exercises, 3-4 sets; advanced: 5-6 exercises, 3-4 sets).",
+    "5. Prefer exact catalog ids and concise instructions/selectionReason so generation is fast.",
+    "6. Include practical warmupGuidance, cooldownGuidance, and a pain-safety note in safetyNote.",
   ].join("\n");
 
   const userPrompt = JSON.stringify({
@@ -163,20 +192,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   });
 
   try {
-    const interaction = await ai.interactions.create({
-      model: "gemini-helium",
-      system_instruction: systemInstruction,
-      input: `Create a safe, structured 7-day weekly workout plan tailored to this user profile and exercise catalog:\n\n${userPrompt}`,
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: WORKOUT_PLAN_JSON_SCHEMA,
-      },
-      generation_config: {
-        thinking_level: "low",
-      },
-      store: false,
-    });
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: WORKOUT_MODEL,
+        system_instruction: systemInstruction,
+        input: `Create a safe 7-day weekly workout plan tailored to this profile and catalog:\n${userPrompt}`,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: WORKOUT_PLAN_JSON_SCHEMA,
+        },
+        generation_config: {
+          thinking_level: "minimal",
+        },
+        store: false,
+      }),
+      WORKOUT_TIMEOUT_MS,
+      "Workout generation timed out. Please try again.",
+    );
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
@@ -206,6 +239,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
     sendJson(res, 200, { plan: validatedPlan.data });
   } catch (err) {
+    if (err instanceof Error && err.name === "TimeoutError") {
+      sendJson(res, 504, { error: err.message });
+      return;
+    }
     handleGeminiError(res, err, "Unable to generate workout plan right now. Please try again.");
   }
 }

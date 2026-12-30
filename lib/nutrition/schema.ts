@@ -33,6 +33,7 @@ export const GenerateMealPlanRequestSchema = z.object({
   foodPreferences: z.string().trim().max(500).default(""),
   scheduleNote: z.string().trim().max(400).default(""),
   preferAffordableIndian: z.boolean().default(true),
+  preferredDayLabel: WeekdaySchema.optional(),
 });
 
 export type GenerateMealPlanRequest = z.infer<

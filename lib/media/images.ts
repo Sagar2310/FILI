@@ -65,7 +65,11 @@ const CURATED_FOOD_RULES: readonly MediaRule[] = [
     url: "/src/assets/images/food_milk_1798265119119.jpg",
   },
   {
-    keywords: ["roti", "chapati", "paratha", "phulka", "chilla", "bhakri", "naan", "flatbread"],
+    keywords: ["paratha"],
+    url: "/src/assets/images/food_paratha_1798608505952.jpg",
+  },
+  {
+    keywords: ["roti", "chapati", "phulka", "chilla", "bhakri", "naan", "flatbread"],
     url: "/src/assets/images/food_roti_1798265099841.jpg",
   },
   {
@@ -81,7 +85,11 @@ const CURATED_FOOD_RULES: readonly MediaRule[] = [
     url: "/src/assets/images/food_chana_nuts_1798265120469.jpg",
   },
   {
-    keywords: ["rice", "chawal", "poha", "pulao", "biryani", "upma", "quinoa"],
+    keywords: ["poha", "upma"],
+    url: "/src/assets/images/food_poha_1798608506446.jpg",
+  },
+  {
+    keywords: ["rice", "chawal", "pulao", "biryani", "quinoa"],
     url: "https://images.unsplash.com/photo-1586201375761-83865001e31c?w=240&h=240&fit=crop&q=80",
   },
   {
@@ -108,6 +116,8 @@ const MALE_EXERCISE_IMAGES = {
   push: "/src/assets/images/workout_male_push_1798266279289.jpg",
   pull: "/src/assets/images/workout_male_pull_1798266280908.jpg",
   legs: "/src/assets/images/workout_male_legs_1798266282007.jpg",
+  deadlift: "/src/assets/images/workout_male_deadlift_1798608506928.jpg",
+  lunges: "/src/assets/images/workout_male_lunges_1798608519252.jpg",
   arms: "/src/assets/images/workout_male_arms_1798266280982.jpg",
   cardio: "/src/assets/images/workout_male_cardio_1798266282807.jpg",
   recovery: "/src/assets/images/workout_male_recovery_1798266282508.jpg",
@@ -119,6 +129,8 @@ const FEMALE_EXERCISE_IMAGES = {
   push: "/src/assets/images/workout_push_1798265116371.jpg",
   pull: "/src/assets/images/workout_pull_1798265118526.jpg",
   legs: "/src/assets/images/workout_legs_1798265137532.jpg",
+  deadlift: "/src/assets/images/workout_female_deadlift_1798608526363.jpg",
+  lunges: "/src/assets/images/workout_female_lunges_1798608507181.jpg",
   arms: "/src/assets/images/workout_arms_1798265138215.jpg",
   cardio: "/src/assets/images/workout_cardio_1798265137242.jpg",
   recovery: "/src/assets/images/workout_recovery_1798265136924.jpg",
@@ -130,6 +142,8 @@ const OTHER_EXERCISE_IMAGES = {
   push: NEUTRAL_STUDIO_PHOTO,
   pull: "/src/assets/images/workout_male_pull_1798266280908.jpg",
   legs: "/src/assets/images/workout_legs_1798265137532.jpg",
+  deadlift: "/src/assets/images/workout_male_deadlift_1798608506928.jpg",
+  lunges: "/src/assets/images/workout_female_lunges_1798608507181.jpg",
   arms: "/src/assets/images/workout_arms_1798265138215.jpg",
   cardio: "/src/assets/images/feature_recovery_run_1798108850305.jpg",
   recovery: "/src/assets/images/workout_male_recovery_1798266282508.jpg",
@@ -146,10 +160,9 @@ interface CategoryRule {
 }
 
 /**
- * Ordered so primary compound training splits (legs, pull, push, cardio, arms)
- * ALWAYS win over secondary modifiers like "core" or "mobility" — preventing
- * days like "Push + Core" or "Conditioning & Mobility" from collapsing into
- * the same plank or stretching photo.
+ * Ordered so primary compound training splits (deadlift/hinge, lunges, legs,
+ * pull, push, cardio, arms) ALWAYS win over secondary modifiers like "core" or
+ * "mobility" — preventing unrelated exercises or days from repeating the same photo.
  */
 const EXERCISE_CATEGORY_RULES: readonly CategoryRule[] = [
   {
@@ -158,17 +171,21 @@ const EXERCISE_CATEGORY_RULES: readonly CategoryRule[] = [
     queryTerm: "stretching,mobility",
   },
   {
+    category: "deadlift",
+    keywords: ["deadlift", "rdl", "romanian", "hip hinge", "good morning", "hamstring"],
+    queryTerm: "deadlift,hamstrings",
+  },
+  {
+    category: "lunges",
+    keywords: ["lunge", "split squat", "step-up", "step up", "glute bridge", "hip thrust", "glute"],
+    queryTerm: "lunges,glutes",
+  },
+  {
     category: "legs",
     keywords: [
       "squat",
       "leg",
       "quad",
-      "hamstring",
-      "glute",
-      "lunge",
-      "deadlift",
-      "hip hinge",
-      "step-up",
       "calf",
       "lower body",
       "lower",

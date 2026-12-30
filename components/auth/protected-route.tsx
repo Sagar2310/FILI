@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, Loader2, Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,22 +11,72 @@ import {
 import { SupabaseSetupNotice } from "@/components/auth/supabase-setup-notice";
 import { useAuth } from "@/hooks/use-auth";
 import { useAppRoute } from "@/hooks/use-app-route";
+import { accountService } from "@/services/account.service";
 
 interface ProtectedRouteProps {
   children: ReactNode;
+  requireOnboarding?: boolean;
 }
 
-export function ProtectedRoute({ children }: ProtectedRouteProps) {
+export function ProtectedRoute({
+  children,
+  requireOnboarding = true,
+}: ProtectedRouteProps) {
   const { user, loading, isConfigured } = useAuth();
-  const { navigate } = useAppRoute();
+  const { route, navigate } = useAppRoute();
   const [allowUnconfiguredPreview, setAllowUnconfiguredPreview] = useState(false);
+  const [checkingOnboarding, setCheckingOnboarding] = useState(false);
+  const [onboardingCheckedFor, setOnboardingCheckedFor] = useState<string | null>(
+    null,
+  );
 
-  if (loading) {
+  const shouldCheckOnboarding =
+    Boolean(isConfigured && user && requireOnboarding) && route !== "/onboarding";
+
+  useEffect(() => {
+    if (!shouldCheckOnboarding || !user) {
+      setCheckingOnboarding(false);
+      return;
+    }
+    if (onboardingCheckedFor === user.id) {
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingOnboarding(true);
+    accountService
+      .getSnapshot()
+      .then((snap) => {
+        if (cancelled) return;
+        if (!snap.settings?.onboarding_completed) {
+          navigate("/onboarding", undefined, { replace: true });
+          return;
+        }
+        setOnboardingCheckedFor(user.id);
+      })
+      .catch(() => {
+        // Allow page to load and surface its own error banner if snapshot fetch fails
+        if (!cancelled) {
+          setOnboardingCheckedFor(user.id);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckingOnboarding(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate, onboardingCheckedFor, shouldCheckOnboarding, user]);
+
+  if (loading || (shouldCheckOnboarding && checkingOnboarding)) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
-          <span>Verifying session…</span>
+          <span>{loading ? "Verifying session…" : "Loading workspace…"}</span>
         </div>
       </div>
     );
